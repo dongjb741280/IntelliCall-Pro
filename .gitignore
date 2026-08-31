@@ -9,3 +9,6 @@ third_party/pretrained_models/
 # Secrets
 .env
 services/orchestrator/.env
+
+# Recordings (sensitive, encrypted or not)
+services/orchestrator/recordings/

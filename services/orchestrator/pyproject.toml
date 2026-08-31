@@ -8,6 +8,7 @@ dependencies = [
     "langchain-core>=1.6.1",
     "langchain-anthropic>=1.7.0",
     "websockets>=16.0",
+    "cryptography>=42.0",
     # 语音栈：FunASR + CosyVoice（numpy/onnxruntime 按 CosyVoice 兼容版本 pin）
     "numpy==1.26.4",
     "torch==2.3.1",

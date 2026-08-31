@@ -7,14 +7,17 @@ import time
 import numpy as np
 
 from .adapters import ClaudeLLM
-from .asr_funasr import FunASR, pcm_to_float32
+from .asr_funasr import pcm_to_float32
 from .config import load_dotenv
-from .esl import ESL
+from .fs_pool import FSPool, parse_nodes
 from .graph import build_graph
 from .media import MediaServer
+from .pii import redact
+from .qa import run_qa_and_report
 from .rag import RAG
+from .recording import audit, encrypt_recording, purge_expired, start_recording
+from .speech_clients import build_asr, build_tts
 from .state import CallState
-from .tts_cosyvoice import CosyVoice
 
 GREETING = "您好，请问有什么可以帮您？"
 SAMPLE_RATE = 16000
@@ -32,22 +35,26 @@ class VoiceCallCenter:
 
     def __init__(
         self,
-        esl: ESL | None = None,
-        asr: FunASR | None = None,
-        tts: CosyVoice | None = None,
+        fs: FSPool | None = None,
+        asr=None,
+        tts=None,
         agent_extension: str | None = None,
     ):
-        self.esl = esl or ESL()
-        self._esl_api = ESL()  # separate connection for commands (avoid frame races)
-        self.asr = asr or FunASR()
-        self.tts = tts or CosyVoice()
+        self.fs = fs or FSPool(
+            parse_nodes(os.environ.get("INTELLICALL_FS_NODES", "127.0.0.1:8022")),
+            password=os.environ.get("INTELLICALL_FS_PASSWORD", "ClueCon"),
+        )
+        self.asr = asr or build_asr()
+        self.tts = tts or build_tts()
         self.graph = build_graph(ClaudeLLM(rag=RAG()))
         self.media = MediaServer(on_audio=self._on_audio)
         self.agent_extension = agent_extension or os.environ.get(
             "INTELLICALL_AGENT_EXTENSION", "1005"
         )
+        self.media_host = os.environ.get("INTELLICALL_MEDIA_HOST", "127.0.0.1")
         self._buffers: dict[str, list[bytes]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._qa_transcripts: dict[str, list[dict]] = {}
 
     # -- audio buffering -------------------------------------------------
 
@@ -64,11 +71,10 @@ class VoiceCallCenter:
 
     async def start(self) -> None:
         await self.media.start()
-        await self.esl.connect()
-        await self._esl_api.connect()
-        await self.esl.subscribe("CHANNEL_ANSWER", "CHANNEL_HANGUP_COMPLETE")
+        await self.fs.connect()
+        purge_expired()
         print("[voice] 服务已启动，监听呼入（拨 5000）", flush=True)
-        async for event in self.esl.events():
+        async for event in self.fs.events():
             name = event.get("Event-Name")
             uuid = event.get("Unique-ID")
             if name == "CHANNEL_ANSWER" and uuid:
@@ -78,13 +84,19 @@ class VoiceCallCenter:
                 task = self._tasks.pop(uuid, None)
                 if task:
                     task.cancel()
+                await asyncio.to_thread(encrypt_recording, uuid)
+                turns = self._qa_transcripts.pop(uuid, None)
+                if turns:
+                    await asyncio.to_thread(run_qa_and_report, uuid, turns)
 
     async def _handle_call(self, call_id: str) -> None:
         print(f"[voice] 通话 {call_id} 接通，fork 音频", flush=True)
-        await self._esl_api.api(
-            f'earshot {call_id} start ws://127.0.0.1:8087/{call_id} '
-            f'codec=l16 rate={SAMPLE_RATE} proto=native vad=on vad_barge=on'
+        await self.fs.api(
+            call_id,
+            f'earshot {call_id} start ws://{self.media_host}:8087/{call_id} '
+            f'codec=l16 rate={SAMPLE_RATE} proto=native vad=on vad_barge=on',
         )
+        await start_recording(self.fs.api, call_id)
         state: CallState = {"call_id": call_id, "history": [], "stage": "greeting"}
         silent_seconds = 0.0
         silence_prompted = False
@@ -107,8 +119,11 @@ class VoiceCallCenter:
                     continue
                 silent_seconds = 0.0
                 silence_prompted = False
-                print(f"[voice] 转写: {transcript!r}", flush=True)
-                state["transcript"] = transcript
+                masked = redact(transcript)
+                if masked != transcript:
+                    audit("PII_REDACTED", call_id)
+                print(f"[voice] 转写: {masked!r}", flush=True)
+                state["transcript"] = masked
                 state["stage"] = "understanding"
             elif stage == "understanding":
                 state = await self.graph.ainvoke(
@@ -119,10 +134,16 @@ class VoiceCallCenter:
                 state.setdefault("history", []).append({"role": "user", "content": state["transcript"]})
                 await self._speak(call_id, state["reply"])
                 state["history"].append({"role": "assistant", "content": state["reply"]})
+                self._qa_transcripts.setdefault(call_id, []).extend(
+                    [
+                        {"role": "user", "content": state["transcript"]},
+                        {"role": "assistant", "content": state["reply"]},
+                    ]
+                )
                 state["stage"] = "listening"
             elif stage == "transfer":
-                await self._esl_api.api(
-                    f"uuid_transfer {call_id} {self.agent_extension}"
+                await self.fs.api(
+                    call_id, f"uuid_transfer {call_id} {self.agent_extension}"
                 )
                 self._buffers.pop(call_id, None)
                 print(f"[voice] → 已转人工（分机 {self.agent_extension}）", flush=True)

@@ -137,9 +137,13 @@ Kamailio 前置 + FreeSWITCH 池 + ASR/TTS 多副本 + 录音/异步质检 + PII
 5. **8k PSTN mu-law 需重采样到 16k + 回声消除**，否则影响 VAD/断句。
 6. **模型许可**：FunASR/CosyVoice 商用前逐项核对权重许可。
 
-## 9. 实施状态（2026-08-30 更新）
+## 9. 实施状态（2026-08-31 更新）
 
 **里程碑 1（语音闭环）已完成并实测验证**：呼入 → ASR → LLM → TTS → 播放全链路跑通（多轮对话实测）。
+
+**里程碑 2（知识/意图）已完成**：RAG 知识库（开放问答）+ 业务工具（查订单）+ 工具执行循环，见下方「RAG 知识库 / 业务工具（里程碑 2）」。
+
+**里程碑 3（企业化/高可用）已完成**：录音合规 / PII 脱敏 / 异步质检 / Kamailio 前置 / FreeSWITCH 池 / ASR·TTS 多副本 / track-calls 兜底 均已交付（合规与池化未实机拨测，Kamailio / 语音服务器 / track-calls 配置未实机跑通）。见下方各小节。
 
 ### 与规格的差异（MVP 简化）
 
@@ -151,6 +155,67 @@ Kamailio 前置 + FreeSWITCH 池 + ASR/TTS 多副本 + 录音/异步质检 + PII
 | 采样率 | 16k 统一 | TTS 输出 24k → torchaudio 重采样到 16k |
 
 > 注：TTS「零样本」是**接受的 MVP 实现**——`inference_zero_shot` + 固定参考音频 `zero_shot_prompt.wav`，参考音频固定 → 音色固定，满足「固定、稳定客服音色」目标，实现路径由「预设音色」改为「零样本克隆固定参考音色」（见 issue 08 Revision）。生产切 GPU 流式时再评估预设音色。
+
+### RAG 知识库 / 业务工具（里程碑 2）
+
+- **RAG 模块**（`rag.py`）：LlamaIndex + `HuggingFaceEmbedding("BAAI/bge-small-zh")`（本地路径优先，env `INTELLICALL_EMBED_MODEL` 可覆盖）+ `SentenceSplitter` + `VectorStoreIndex`；示例语料 `data/faq.md`。
+- **检索接入**（`adapters.py`）：`ClaudeLLM` 注入 `RAG()`，生成前检索 top-3 拼进 system prompt（带来源标注）。
+- **兜底**：从「分数阈值」改为「让 LLM 判断相关性」（BGE 检索分数对相关/不相关区分度低，0.60–0.78 重叠）。
+- **持久化**（`rag.py`）：配置 `INTELLICALL_PG_PASSWORD` 时用 pgvector（`PGVectorStore`，表 `data_intellicall_embeddings`），否则回退内存向量库。
+- **业务工具**（`adapters.py`）：`query_order`（mock 订单）+ 工具执行循环（`MAX_TOOL_ROUNDS=3`），`bind_tools` 扩展到 `[transfer_to_agent, hangup, query_order]`。
+- **依赖**：`llama-index-core`、`llama-index-embeddings-huggingface`、`sentence-transformers`、`psycopg[binary]`、`llama-index-vector-stores-postgres`。详见 issue `.scratch/m2-rag/issues/`（01–04）。
+
+> 注：RAG 检索/索引/pgvector 持久化已实测；真实 Claude 基于知识库回答 + 引用来源、及对「查订单 12345」可靠调用 `query_order` 未拨测（需 API key）。
+
+### 录音合规 / PII 脱敏（里程碑 3）
+
+- **PII 脱敏**（`pii.py`）：`redact(text)` 掩码手机号/身份证/银行卡号（保首 3 尾 4），转写进 LLM/RAG 前脱敏；stdout 不再打印转写原文。
+- **录音**（`recording.py`）：接通发 ESL `uuid_record <uuid> start <path>`（`record_session` 的控制面等价，随挂断自动停）。
+- **加密**：挂断后 Fernet 对称加密为 `.wav.enc` 并删明文（`cryptography`，密钥 env `INTELLICALL_RECORD_KEY`）。
+- **审计**：追加式 JSONL（`recordings/audit.log`），记录录音开始 / 加密（或未加密）/ 留存清理 / PII 脱敏事件，`detail` 不含 PII。
+- **留存**：启动时 `purge_expired()` 删除超期录音（`INTELLICALL_RECORD_RETENTION_DAYS`，默认 90，不动 audit.log）。
+- **配置**（默认全关）：`INTELLICALL_RECORD_ENABLED` / `_DIR` / `_RETENTION_DAYS` / `_KEY`。详见 issue `.scratch/m3-compliance/issues/01-recording-pii-redaction.md`。
+
+### 异步质检（里程碑 3）
+
+- **质检模块**（`qa.py`）：挂断后对通话文本（复用通话中 ASR 转写）做 关键词命中 → 情感 → 合规检查。
+- **关键词/情感**：投诉词（投诉/退款/差评…）、转人工诉求、负向词判定 `negative`/`neutral`。
+- **合规检查**：索要敏感信息（验证码/密码…）、辱骂词、AI 回复 PII 泄露（`pii.redact` 回检）。
+- **落盘**：报告 `{call_id}.qa.json`（含 turns），命中即写 `QA_FLAGGED` 否则 `QA_COMPLETED` 审计。
+- **配置**：`INTELLICALL_QA_ENABLED`（默认关）。详见 issue `.scratch/m3-compliance/issues/02-async-qa.md`。
+
+> 注：质检转写复用通话中 ASR 结果（已脱敏），非对录音重转写；全量录音重转写 + 双声道分离 + 情感模型属后续。
+
+### Kamailio 前置（里程碑 3）
+
+- **交付**：`configs/kamailio/kamailio.cfg` + `README.md`（模板，未实测）。
+- **职责**：运营商 trunk 终止 + dispatcher（Call-ID hash 算法 0）+ OPTIONS 健康检查（ds_ping）+ 新呼叫故障转移（`failure_route` → `ds_next_dst`）+ `record_route()` 保持 in-dialog。
+- **active-active**：2 节点同配置 + 共享 dispatcher DB，运营商侧 VIP/DNS 双活。
+- **边界**：仅新呼叫级 failover；进行中呼叫恢复靠 track-calls 兜底（后续）；媒体默认直连，NAT 时加 rtpengine。
+- 详见 issue `.scratch/m3-ha/issues/01-kamailio-fronting.md`。
+
+### FreeSWITCH 池（里程碑 3）
+
+- **FSPool**（`fs_pool.py`）：编排层连多台 FS（每节点事件 + 命令两条 ESL 连接），合并事件流，按 `call_id→节点` 路由 API 命令。
+- **call_id→节点**：由 CHANNEL_ANSWER 事件来源维护，挂断清理；单节点掉线只影响其通话，其余继续（与 Kamailio OPTIONS 摘除配合）。
+- **配置**：`INTELLICALL_FS_NODES`（host:port 逗号分隔，默认 127.0.0.1:8022）、`INTELLICALL_FS_PASSWORD`、`INTELLICALL_MEDIA_HOST`（earshot 媒体回连地址，多机时改为编排层 IP）。
+- **边界**：编排层自身水平扩展 / 媒体服务器 HA / checkpointer 换 Redis 持久化属后续（call_id 全局唯一，当前 InMemorySaver 跨节点不冲突）。
+- 详见 issue `.scratch/m3-ha/issues/02-fs-pool.md`。
+
+### ASR / TTS 多副本（里程碑 3）
+
+- **多副本客户端**（`speech_clients.py`）：`AsrHttpClient`（POST /transcribe）+ `TtsHttpClient`（POST /synthesize），轮询 + 失败换下一个副本；无 URL 时退回进程内 FunASR/CosyVoice。
+- **参考服务器**（`scripts/asr_server.py` / `tts_server.py`）：把进程内模型包装成 HTTP，起多副本（各配不同 `--port`）。
+- **配置**：`INTELLICALL_ASR_URLS` / `INTELLICALL_TTS_URLS`（base URL 逗号分隔）。
+- **边界**：整句非流式（流式/WebSocket 属里程碑 4）；参考服务器是单机 MVP 包装，生产切 funasr-server / CosyVoice GPU 流式时换实现。
+- 详见 issue `.scratch/m3-ha/issues/03-asr-tts-replicas.md`。
+
+### track-calls 兜底（里程碑 3）
+
+- **交付**：`configs/freeswitch/track-calls.md`（配置模板，未实测）。
+- **机制**：sofia profile 开 `track-calls` + 共享 `core-db-dsn` + 池内统一 `switchname`，存活节点 `fsctl recover` 恢复崩溃节点的进行中通话（约 3–5s 音频中断，非 hitless）。
+- **边界**：强依赖共享 core DB + 共享文件存储；自动检测/触发恢复属监控运维，未实现。
+- 详见 issue `.scratch/m3-ha/issues/04-track-calls.md`。
 
 ### 关键环境事实
 

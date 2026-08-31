@@ -982,6 +982,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "conformer" },
+    { name = "cryptography" },
     { name = "diffusers" },
     { name = "funasr" },
     { name = "gdown" },
@@ -1025,6 +1026,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "conformer", specifier = "==0.3.2" },
+    { name = "cryptography", specifier = ">=42.0" },
     { name = "diffusers", specifier = "==0.29.0" },
     { name = "funasr", specifier = "==1.4.7" },
     { name = "gdown", specifier = "==5.1.0" },
