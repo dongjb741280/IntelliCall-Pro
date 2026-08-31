@@ -4,7 +4,7 @@ import os
 from typing import Protocol
 
 from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
 from .rag import RAG
@@ -29,6 +29,16 @@ def transfer_to_agent() -> str:
 def hangup() -> str:
     """礼貌地结束通话并挂断。"""
     return "hanging up"
+
+
+@tool
+def query_order(order_id: str) -> str:
+    """查询订单状态。order_id 是订单号。"""
+    orders = {"12345": "已发货，物流运输中", "67890": "待发货", "99999": "已签收"}
+    return orders.get(order_id, f"未找到订单 {order_id}，请核对订单号")
+
+
+MAX_TOOL_ROUNDS = 3  # 工具执行循环上限，防死循环
 
 
 class ASR(Protocol):
@@ -66,7 +76,7 @@ class ClaudeLLM:
             max_tokens=256,
             thinking={"type": "disabled"},
         )
-        self._chat_tools = self._chat.bind_tools([transfer_to_agent, hangup])
+        self._chat_tools = self._chat.bind_tools([transfer_to_agent, hangup, query_order])
         self._rag = rag
 
     async def generate(self, state: CallState) -> tuple[str, str]:
@@ -79,13 +89,24 @@ class ClaudeLLM:
             else:
                 msgs.append(AIMessage(content=turn["content"]))
         msgs.append(HumanMessage(content=transcript))
-        resp = await self._chat_tools.ainvoke(msgs)
-        for tc in resp.tool_calls or []:
-            name = tc.get("name")
-            if name == "transfer_to_agent":
-                return "", "transfer"
-            if name == "hangup":
-                return "", "hangup"
+
+        for _ in range(MAX_TOOL_ROUNDS):
+            resp = await self._chat_tools.ainvoke(msgs)
+            tool_calls = resp.tool_calls or []
+            if not tool_calls:
+                return _text_of(resp.content), "answer"
+            tool_msgs = []
+            for tc in tool_calls:
+                name = tc.get("name")
+                if name == "transfer_to_agent":
+                    return "", "transfer"
+                if name == "hangup":
+                    return "", "hangup"
+                tool_msgs.append(
+                    ToolMessage(content=_run_tool(tc), tool_call_id=tc.get("id"))
+                )
+            msgs.append(resp)
+            msgs.extend(tool_msgs)
         return _text_of(resp.content), "answer"
 
     def _build_system(self, transcript: str) -> str:
@@ -99,6 +120,14 @@ class ClaudeLLM:
             "无关则忽略并正常回应，无把握时建议客户说「转人工」）：\n"
             + context
         )
+
+
+def _run_tool(tc: dict) -> str:
+    name = tc.get("name")
+    args = tc.get("args") or {}
+    if name == "query_order":
+        return query_order.invoke(args)
+    return f"未知工具 {name}"
 
 
 def _text_of(content) -> str:
