@@ -21,7 +21,7 @@
 ```
 IntelliCall-Pro/
 ├── services/orchestrator/   编排层（Python + uv），见「编排层结构」
-│   └── src/intellicall/     state / graph / adapters / esl / media / asr / tts / voice / main
+│   └── src/intellicall/     state / graph / adapters / esl / media / asr / tts / main
 ├── scripts/                 语音栈安装与自检
 │   ├── install_voice_stack.sh   克隆 CosyVoice 源码 + 装依赖
 │   └── check_voice_stack.py     验证 torch/funasr/cosyvoice 可导入
@@ -32,28 +32,17 @@ IntelliCall-Pro/
 
 ## 快速开始
 
-### 1. 文本态 demo（无需语音栈）
-
 ```bash
 cd services/orchestrator
 uv sync
-uv run intellicall        # 交互式：输入客户语句，说「转人工」/「再见」触发路由
-```
-
-前提：`.env` 里有 `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL`。
-
-### 2. 语音服务（全闭环）
-
-```bash
-cd services/orchestrator
-uv run intellicall-voice
+uv run intellicall        # 语音主程序：呼入 → ASR → LLM → TTS → 播放
 ```
 
 前提：
 
 - FreeSWITCH 运行中，ESL 端口 **8022**、密码 `ClueCon`
 - 拨号计划有分机 **5000**（answer + silence_stream，承接 AI 对话）
-- `.env` 里已配 Anthropic 凭据
+- `.env` 里已配 Anthropic 凭据（`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL`）
 
 然后软电话拨 **5000**，走：呼入 → `mod_earshot` 抓音频(16k L16) → FunASR 转写 → Claude 回复 → CosyVoice 合成 → 回放。
 
@@ -62,15 +51,14 @@ uv run intellicall-voice
 ```
 src/intellicall/
 ├── state.py          CallState（per-call 状态）
-├── graph.py          LangGraph 状态机：understand → think / transfer / end
+├── graph.py          LangGraph 状态机：decide（一次 LLM 工具调用）
 ├── adapters.py       ASR/TTS/LLM 协议 + ClaudeLLM（真实实现）
 ├── config.py         .env 加载
 ├── esl.py            ESL 客户端（inbound 8022）
 ├── media.py          WebSocket 服务器（mod_earshot proto=native）
 ├── asr_funasr.py     FunASR 转写（paraformer-zh / SeacoParaformer）
 ├── tts_cosyvoice.py  CosyVoice2 零样本合成（24k → 16k 重采样）
-├── voice.py          语音主循环（ESL + media + ASR + graph + TTS）
-└── main.py           文本态 CLI（turn 循环）
+└── main.py           语音主循环（ESL + media + ASR + graph + TTS）
 ```
 
 ## 安装语音栈（FunASR + CosyVoice）

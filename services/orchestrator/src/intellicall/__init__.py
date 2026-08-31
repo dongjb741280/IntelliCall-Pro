@@ -1,8 +1,7 @@
-"""IntelliCall orchestrator: the call-turn brain.
+"""IntelliCall orchestrator: the voice-first call brain.
 
-Milestone 1 ships the LangGraph turn brain + swappable ASR/TTS/LLM adapters,
-exercised via a text-mode CLI. Voice I/O (ESL, mod_audio_fork, FunASR,
-CosyVoice) plugs in next.
+FreeSWITCH (ESL 控制面 + mod_earshot 音频) 抓/放 16k L16，LangGraph 编排
+ASR → LLM → TTS 半双工闭环，main.py 为语音主程序入口。
 """
 
 __all__ = ["adapters", "graph", "state"]

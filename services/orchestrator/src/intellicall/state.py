@@ -6,14 +6,12 @@ from typing import TypedDict
 class CallState(TypedDict, total=False):
     """Per-call state threaded through the LangGraph turn brain.
 
-    In the voice path this is keyed by Call-ID (the LangGraph thread_id); the
-    MVP text CLI uses a synthetic call_id.
+    Keyed by Call-ID (the LangGraph thread_id), persisted via checkpointer.
     """
 
     call_id: str
-    stage: str  # greeting / listening / thinking / speaking / transfer / ended
+    stage: str  # greeting / listening / understanding / speaking / transfer / ended
     transcript: str  # latest user utterance (ASR result)
-    intent: str  # answer / transfer / hangup
     reply: str  # text to speak (TTS input)
     history: list[dict]  # [{"role": "user"|"assistant", "content": str}]
     transfer: bool

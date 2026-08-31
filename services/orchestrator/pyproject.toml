@@ -44,7 +44,6 @@ dependencies = [
 
 [project.scripts]
 intellicall = "intellicall.main:main"
-intellicall-voice = "intellicall.voice:main"
 
 [build-system]
 requires = ["hatchling"]

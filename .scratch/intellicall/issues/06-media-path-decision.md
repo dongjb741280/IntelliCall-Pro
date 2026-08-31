@@ -29,4 +29,6 @@ earshot <uuid> start ws://<host>:<port>/<call_id> codec=l16 rate=16000 proto=nat
 - 内置 `vad_barge=on` 打断、`dir=in|out|both`、`commands=true` 呼叫控制、`metrics` 延迟指标
 - call_id 经 URL 路径传递（不发 metadata）
 
-三模块实测对比：`mod_audio_fork`（崩）、`mod_audio_stream`（可用但 `mixed` 混入回放污染 ASR）、`mod_earshot`（最佳，`dir=in` 只抓主叫）。
+三模块实测对比：`mod_audio_fork`（崩）、`mod_audio_stream`（可用但 `mixed` 混入回放污染 ASR）、`mod_earshot`（最佳，read/write 分离）。
+
+> **2026-08-31 修正**：`dir` 参数默认 `both`（read + write 分离），`dir=in` 是 read-only fork（只有抓取、无播放，见 `mod_earshot.c` 的 `SMBF_READ_STREAM`/`SMBF_WRITE_REPLACE`）。抓+播场景**不加 `dir`** 即可，无需 `dir=in`。曾误加 `dir=in` 导致播放被禁（拨 5000 听不到声音），已回退。

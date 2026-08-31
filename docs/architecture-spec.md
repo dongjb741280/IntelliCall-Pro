@@ -150,6 +150,8 @@ Kamailio 前置 + FreeSWITCH 池 + ASR/TTS 多副本 + 录音/异步质检 + PII
 | TTS | CosyVoice 2/3 + GPU + 预设音色 | CosyVoice2-0.5B 零样本（CPU，`inference_zero_shot` + `zero_shot_prompt.wav` 克隆音色） |
 | 采样率 | 16k 统一 | TTS 输出 24k → torchaudio 重采样到 16k |
 
+> 注：TTS「零样本」是**接受的 MVP 实现**——`inference_zero_shot` + 固定参考音频 `zero_shot_prompt.wav`，参考音频固定 → 音色固定，满足「固定、稳定客服音色」目标，实现路径由「预设音色」改为「零样本克隆固定参考音色」（见 issue 08 Revision）。生产切 GPU 流式时再评估预设音色。
+
 ### 关键环境事实
 
 - FreeSWITCH ESL 端口 **8022**（非默认 8021），密码 ClueCon
