@@ -1,0 +1,11 @@
+# Local voice runtime artifacts (recreated by scripts/install_voice_stack.sh).
+__pycache__/
+*.py[cod]
+services/orchestrator/.venv/
+third_party/CosyVoice/
+third_party/pretrained_models/
+.scratch/modules/
+
+# Secrets
+.env
+services/orchestrator/.env
