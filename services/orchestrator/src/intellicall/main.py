@@ -12,6 +12,7 @@ from .config import load_dotenv
 from .esl import ESL
 from .graph import build_graph
 from .media import MediaServer
+from .rag import RAG
 from .state import CallState
 from .tts_cosyvoice import CosyVoice
 
@@ -40,7 +41,7 @@ class VoiceCallCenter:
         self._esl_api = ESL()  # separate connection for commands (avoid frame races)
         self.asr = asr or FunASR()
         self.tts = tts or CosyVoice()
-        self.graph = build_graph(ClaudeLLM())
+        self.graph = build_graph(ClaudeLLM(rag=RAG()))
         self.media = MediaServer(on_audio=self._on_audio)
         self.agent_extension = agent_extension or os.environ.get(
             "INTELLICALL_AGENT_EXTENSION", "1005"

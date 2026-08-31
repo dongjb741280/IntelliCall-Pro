@@ -40,6 +40,11 @@ dependencies = [
     "wetext==0.0.4",
     "wget==3.2",
     "setuptools<81",
+    "llama-index-core>=0.14.24",
+    "llama-index-embeddings-huggingface>=0.7.0",
+    "sentence-transformers>=5.7.0",
+    "psycopg[binary]>=3.3.4",
+    "llama-index-vector-stores-postgres>=0.8.1",
 ]
 
 [project.scripts]
