@@ -1,0 +1,9 @@
+# dispatcher 目标列表（文件模式，第 4 课）
+# 格式：setid  destination  [flags]  [priority]
+#   setid=1 对应 ds_select_dst("1", ...)
+#   flags=0 表示 active（启用）
+#
+# 目标 1：活的 FreeSWITCH
+1 sip:192.168.1.4:5060 0
+# 目标 2：故意指向一个没服务的端口，演示健康检查 + 故障转移
+1 sip:127.0.0.1:5099 0

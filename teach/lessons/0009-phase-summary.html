@@ -1,0 +1,158 @@
+<title>第 9 课 · 阶段总结：八课串成一条信令前置链路</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>阶段总结：把八课串成一条链路</h1>
+<p class="lede">八课下来，你已经在本地把「Kamailio 前置」的核心机制从头到尾摸了一遍。这一课不做新东西，停下来做三件事：对照使命查漏、把散点串成一张图、用一套跨课自测确认哪些真的记住了。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>MISSION 的三个成功标准，现在是时候逐条打勾。诚实盘点「会了」和「还没做」的边界，比再多学一个模块更重要——因为剩下的是 NAT 和生产落地两块硬骨头，得先知道自己在哪。
+</div>
+
+<h2>1. 对照使命：三条标准，现在到哪了</h2>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">成功标准</th><th style="padding:.4rem .6rem;">状态</th><th style="padding:.4rem .6rem;">证据</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;">① 解释 SIP 结构 + 手写路由脚本处理注册与呼叫</td><td style="padding:.3rem .6rem;"><b>✅ 达成</b></td><td style="padding:.3rem .6rem;">第 2–8 课：从 sl_send_reply 一路写到 REGISTER/save/lookup</td></tr>
+<tr><td style="padding:.3rem .6rem;">② 部署 Kamailio + 多 FS 的 HA（LB + 故障转移）</td><td style="padding:.3rem .6rem;"><b>🟡 机制已学，未真实部署</b></td><td style="padding:.3rem .6rem;">第 4 课 dispatcher 已学；生产 <code>kamailio.cfg</code> 已写，但多机集群没跑</td></tr>
+<tr><td style="padding:.3rem .6rem;">③ 定位修复 NAT / 超时 / 无响应</td><td style="padding:.3rem .6rem;"><b>🟡 缺 NAT</b></td><td style="padding:.3rem .6rem;">超时（408）/无响应已在第 4、6 课实战；NAT 未做</td></tr>
+</tbody>
+</table>
+<p>结论：<b>信令代理的核心能力已闭环</b>；缺口在「真实多机部署」和「NAT 穿越」两块，恰好都是离开单机测试环境才暴露的问题。</p>
+
+<h2>2. 八课一张图：能力栈是怎么长出来的</h2>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">课</th><th style="padding:.4rem .6rem;">标题</th><th style="padding:.4rem .6rem;">交付物</th><th style="padding:.4rem .6rem;">学会的能力</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;">1</td><td style="padding:.3rem .6rem;">认识 Kamailio</td><td style="padding:.3rem .6rem;">—</td><td style="padding:.3rem .6rem;">SIP 代理是什么、放在哪</td></tr>
+<tr><td style="padding:.3rem .6rem;">2</td><td style="padding:.3rem .6rem;">跑起 Kamailio</td><td style="padding:.3rem .6rem;">minimal.cfg</td><td style="padding:.3rem .6rem;">无状态应答 <code>sl_send_reply</code></td></tr>
+<tr><td style="padding:.3rem .6rem;">3</td><td style="padding:.3rem .6rem;">转发到 FreeSWITCH</td><td style="padding:.3rem .6rem;">forward.cfg</td><td style="padding:.3rem .6rem;">有状态转发 <code>t_relay</code>（事务）</td></tr>
+<tr><td style="padding:.3rem .6rem;">4</td><td style="padding:.3rem .6rem;">dispatcher 分流</td><td style="padding:.3rem .6rem;">dispatch.cfg</td><td style="padding:.3rem .6rem;">负载均衡 + 故障转移（HA 核心）</td></tr>
+<tr><td style="padding:.3rem .6rem;">5</td><td style="padding:.3rem .6rem;">record_route</td><td style="padding:.3rem .6rem;">send-options.py</td><td style="padding:.3rem .6rem;">后续请求回经（rr）</td></tr>
+<tr><td style="padding:.3rem .6rem;">6</td><td style="padding:.3rem .6rem;">打通 INVITE 三关</td><td style="padding:.3rem .6rem;">send-invite.py</td><td style="padding:.3rem .6rem;">排障 407 / 403 / 480</td></tr>
+<tr><td style="padding:.3rem .6rem;">7</td><td style="padding:.3rem .6rem;">完整对话</td><td style="padding:.3rem .6rem;">send-call.py</td><td style="padding:.3rem .6rem;">dialog 三元组 + ACK/BYE</td></tr>
+<tr><td style="padding:.3rem .6rem;">8</td><td style="padding:.3rem .6rem;">注册</td><td style="padding:.3rem .6rem;">register.cfg / .py</td><td style="padding:.3rem .6rem;">REGISTER + usrloc</td></tr>
+</tbody>
+</table>
+
+<h2>3. 一条完整链路的俯瞰：每个机制各自管哪一段</h2>
+<div class="figure">
+<pre>话机 / trunk
+   │  REGISTER（第 8 课：usrloc 存「我是谁→我在哪」）
+   ▼
+Kamailio ── 有状态事务（第 3 课 t_relay）
+   │  dispatcher 选一台 FS（第 4 课：LB + failover）
+   │  record_route 把自己写进回程（第 5 课）
+   ▼
+FreeSWITCH 池 ×N
+   │  三道防线：鉴权 / ACL / context（第 6 课）
+   ▼
+200 OK ──▶ ACK（第 7 课：新事务、CSeq 不变）
+           BYE（第 7 课：CSeq 递增、Route 集回经）</pre>
+</div>
+<p>一句话串起来：<b>REGISTER 决定「找得到谁」，dispatcher 决定「发给哪台 FS」，record_route 决定「后续还经不经过我」，ACK/BYE 决定「对话怎么收场」</b>。每一课都是一个独立齿轮，八课拼成一台机器。</p>
+
+<h2>4. 核心概念速查表（自测前扫一遍）</h2>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">类别</th><th style="padding:.4rem .6rem;">要点</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><b>消息结构</b></td><td style="padding:.3rem .6rem;">起始行（方法/状态） + 头 + 空行 + body（SDP）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>事务 vs 对话</b></td><td style="padding:.3rem .6rem;">事务 = 请求+响应（Via branch）；对话 = Call-ID + From-tag + To-tag</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>状态码</b></td><td style="padding:.3rem .6rem;">1xx 临时 / 2xx 成功 / 3xx 重定向 / 4xx 客户端错 / 5xx 服务端错；408 = 超时</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>路由机制</b></td><td style="padding:.3rem .6rem;">t_relay（有状态）vs sl_send_reply（无状态）；record_route/loose_route；ds_select_dst；save/lookup</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>关键头</b></td><td style="padding:.3rem .6rem;">Via（事务）、From/To tag（对话）、Call-ID、Contact、Record-Route/Route、CSeq</td></tr>
+</tbody>
+</table>
+
+<h2>5. 三个踩过的坑（都写进对应课了，这里复盘）</h2>
+<ol style="line-height:1.8;">
+<li><b>407 / 403 / 480 是三层不同拒绝</b>（第 6 课）：认证（你是谁）、授权（你从哪来）、路由（去哪个拨号计划）。排障先分清是哪层，别混着猜。</li>
+<li><b>Record-Route 反序进 Route，值自带尖括号</b>（第 7 课）：构造 Route 头原样照抄，别再加一层 <code>&lt;&gt;</code>，否则 loose_route 匹配不上 → 404。</li>
+<li><b>REGISTER 的 Request-URI 是「域」不是「user@域」</b>（第 8 课）：身份在 To，地址在 Contact。这是 REGISTER 和其他请求最大的不同。</li>
+</ol>
+
+<h2>6. 剩下两块硬骨头</h2>
+<div class="figure">
+<pre>① NAT 穿越       信令侧 nathelper（fix_nated_contact / rport）
+                 媒体侧 rtpengine（重写 SDP + 中继 RTP）
+                 —— trunk 与 FS 之间隔 NAT 时，缺了它信令、媒体都断
+
+② 生产落地       把 configs/kamailio/kamailio.cfg 真正跑起来：
+                 2 台 Kamailio 共享 PostgreSQL dispatcher DB + N 台 FS</pre>
+</div>
+<p>这两块共同点：<b>都逼你离开单机回环环境</b>。NAT 要真实的「内外网」拓扑才能复现，多机部署要真的两台机器（或容器）才像样。下一课从这里选一条走。</p>
+
+<h2>7. 综合自测：跨八课，答完看分数</h2>
+<div id="quiz9" class="quiz"></div>
+
+<div class="followup">
+  <h3>下一步</h3>
+  <p>自测如果大部分能答对，说明信令前置的核心能力已经立住了，可以啃 NAT（第 10 课）。如果某几题总是错，回对应课补——不要带着窟窿往下走，NAT 会把前面的每处模糊都放大。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz9', [
+  {
+    prompt: 'sl_send_reply 和 t_relay 的本质区别？',
+    options: ['无状态 vs 有状态（事务记忆）', '快 vs 慢', 'UDP vs TCP', '内网 vs 外网'],
+    answer: 0,
+    explain: 'sl_send_reply 只是无状态回一句；t_relay 建立有状态事务，能处理重传、分支、故障转移。'
+  },
+  {
+    prompt: 'dispatcher 的 ds_select_dst 做什么？',
+    options: ['按算法选一台 FS 目标', '注册用户位置', '重写 SDP', '加密消息'],
+    answer: 0,
+    explain: 'ds_select_dst 从目标组里按算法（round-robin / Call-ID hash）选一台 FreeSWITCH。'
+  },
+  {
+    prompt: '一个 dialog 由哪三个字段唯一标识？',
+    options: ['Call-ID + From-tag + To-tag', 'Via + CSeq + Max-Forwards', 'IP + 端口 + 协议', 'Route + Contact + 域'],
+    answer: 0,
+    explain: 'dialog = Call-ID + From-tag + To-tag；To-tag 在 200 才出现，所以对话在 200 才诞生。'
+  },
+  {
+    prompt: 'record_route 的作用？',
+    options: ['让后续请求回经代理', '加速响应', '压缩 body', '选目标'],
+    answer: 0,
+    explain: 'record_route 把代理写进 Record-Route，后续 ACK/BYE 沿 Route 集回经代理。'
+  },
+  {
+    prompt: '407、403、480 各对应哪道防线？',
+    options: ['鉴权 / ACL / 拨号计划 context', 'ACL / 鉴权 / context', 'context / 鉴权 / ACL', '都是鉴权'],
+    answer: 0,
+    explain: '407=auth-calls 鉴权、403=apply-inbound-acl 源 IP、480=context 拨号计划。'
+  },
+  {
+    prompt: 'ACK 对 2xx 的 Via branch 怎么处理？',
+    options: ['换新 branch（新事务）', '复用 INVITE 的 branch', '不写 branch', '与 BYE 相同'],
+    answer: 0,
+    explain: 'ACK 对 2xx 是独立新事务，用新 branch；对非 2xx 才复用 INVITE 的 branch。'
+  },
+  {
+    prompt: 'REGISTER 的 Request-URI 应该是什么？',
+    options: ['域本身', 'user@域', 'Contact 地址', '空'],
+    answer: 0,
+    explain: 'REGISTER 的 Request-URI 是「在哪个域注册」，身份（AoR）在 To 头。'
+  },
+  {
+    prompt: 'usrloc 的 db_mode=0 vs 1？',
+    options: ['内存（重启丢） vs 写 DB（持久化）', '禁用 vs 启用', '只读 vs 读写', 'UDP vs TCP'],
+    answer: 0,
+    explain: 'db_mode=0 纯内存，绑定不跨重启；db_mode=1 写 DB 持久化。'
+  },
+  {
+    prompt: 'Kamailio 回 408 通常意味着什么？',
+    options: ['fr_inv_timer 到期没等到最终应答', 'FreeSWITCH 宕机', '鉴权失败', 'SDP 错误'],
+    answer: 0,
+    explain: '408 是 Kamailio 的 fr_inv_timer 到期（转发出去没等到 2xx/最终应答）主动挂掉事务。'
+  },
+  {
+    prompt: 'loose_route() 匹配不上自己会怎样？',
+    options: ['回 404 Not here', '静默丢弃', '转给下一跳', '回 503'],
+    answer: 0,
+    explain: 'in-dialog 请求的 Route 头若 Kamailio 匹配不上自己，dispatch.cfg 就回 404 Not here。'
+  }
+]);
+</script>

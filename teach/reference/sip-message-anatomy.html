@@ -1,0 +1,79 @@
+<title>SIP 消息速查</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>SIP 消息速查</h1>
+<p class="lede">第 1 课的浓缩参考：消息结构、方法、状态码、关键头字段与术语表。打印出来放在手边。</p>
+
+<h2>消息结构</h2>
+<p>一条 SIP 消息 = <b>起始行</b> + <b>若干头字段</b> + <b>可选正文</b>（空行分隔头与正文）。</p>
+
+<h3>请求（Request）</h3>
+<pre>INVITE sip:1001@example.com SIP/2.0   ← 起始行 = 方法 + Request-URI + 版本</pre>
+
+<h3>响应（Response）</h3>
+<pre>SIP/2.0 200 OK                        ← 起始行 = 版本 + 状态码 + 原因短语</pre>
+
+<h2>常见请求方法</h2>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">方法</th><th style="padding:.4rem .6rem;">作用</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><code>INVITE</code></td><td style="padding:.3rem .6rem;">发起会话（拨号）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>ACK</code></td><td style="padding:.3rem .6rem;">确认收到最终响应（2xx）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>BYE</code></td><td style="padding:.3rem .6rem;">结束会话（挂断）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>CANCEL</code></td><td style="padding:.3rem .6rem;">取消尚未建立的请求</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>REGISTER</code></td><td style="padding:.3rem .6rem;">注册当前位置（话机上线）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>OPTIONS</code></td><td style="padding:.3rem .6rem;">探测对方能力/存活</td></tr>
+</tbody>
+</table>
+
+<h2>状态码（1 位开头）</h2>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">类别</th><th style="padding:.4rem .6rem;">含义</th><th style="padding:.4rem .6rem;">典型</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><code>1xx</code></td><td style="padding:.3rem .6rem;">临时（进行中）</td><td style="padding:.3rem .6rem;">100 Trying、180 Ringing</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>2xx</code></td><td style="padding:.3rem .6rem;">成功</td><td style="padding:.3rem .6rem;">200 OK</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>3xx</code></td><td style="padding:.3rem .6rem;">重定向</td><td style="padding:.3rem .6rem;">302 Moved Temporarily</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>4xx</code></td><td style="padding:.3rem .6rem;">客户端错误</td><td style="padding:.3rem .6rem;">401 Unauthorized、404 Not Found、486 Busy</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>5xx</code></td><td style="padding:.3rem .6rem;">服务器错误</td><td style="padding:.3rem .6rem;">500、503 Service Unavailable</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>6xx</code></td><td style="padding:.3rem .6rem;">全局失败</td><td style="padding:.3rem .6rem;">603 Decline</td></tr>
+</tbody>
+</table>
+
+<h2>关键头字段</h2>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">字段</th><th style="padding:.4rem .6rem;">含义</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><code>Via</code></td><td style="padding:.3rem .6rem;">消息经过的路径，响应沿原路返回</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>From</code></td><td style="padding:.3rem .6rem;">发起方（含 tag）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>To</code></td><td style="padding:.3rem .6rem;">目标方（响应里含 tag）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>Call-ID</code></td><td style="padding:.3rem .6rem;">一次对话的唯一标识</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>CSeq</code></td><td style="padding:.3rem .6rem;">序号 + 方法，同对话内递增</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>Contact</code></td><td style="padding:.3rem .6rem;">本端可被直接联系到的地址</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>Max-Forwards</code></td><td style="padding:.3rem .6rem;">最大跳数（防环路），每跳减一</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>Content-Type</code></td><td style="padding:.3rem .6rem;">正文类型（通常是 application/sdp）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>Content-Length</code></td><td style="padding:.3rem .6rem;">正文字节数</td></tr>
+</tbody>
+</table>
+
+<h2>术语表</h2>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">术语</th><th style="padding:.4rem .6rem;">含义</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;">SIP</td><td style="padding:.3rem .6rem;">会话发起协议（信令），纯文本，类似 HTTP</td></tr>
+<tr><td style="padding:.3rem .6rem;">RTP</td><td style="padding:.3rem .6rem;">实时传输协议（媒体），承载声音流</td></tr>
+<tr><td style="padding:.3rem .6rem;">SDP</td><td style="padding:.3rem .6rem;">会话描述协议，SIP 正文里描述媒体参数</td></tr>
+<tr><td style="padding:.3rem .6rem;">信令 / 媒体</td><td style="padding:.3rem .6rem;">「如何通话」/「通话声音」两条独立流量</td></tr>
+<tr><td style="padding:.3rem .6rem;">Proxy（代理）</td><td style="padding:.3rem .6rem;">转发 SIP 消息的实体，Kamailio 即此角色</td></tr>
+<tr><td style="padding:.3rem .6rem;">无状态 / 有状态</td><td style="padding:.3rem .6rem;">是否记住每个请求-响应的事务以做重传/分支</td></tr>
+<tr><td style="padding:.3rem .6rem;">事务（Transaction）</td><td style="padding:.3rem .6rem;">一个请求及其所有响应构成的最小单位</td></tr>
+<tr><td style="padding:.3rem .6rem;">对话（Dialog）</td><td style="padding:.3rem .6rem;">由 From/To tag + Call-ID 标识的持续会话</td></tr>
+<tr><td style="padding:.3rem .6rem;">UA（User Agent）</td><td style="padding:.3rem .6rem;">SIP 端点（话机、网关）</td></tr>
+<tr><td style="padding:.3rem .6rem;">B2BUA</td><td style="padding:.3rem .6rem;">背靠背用户代理，FreeSWITCH 即此类（同时是两端）</td></tr>
+<tr><td style="padding:.3rem .6rem;">dispatcher</td><td style="padding:.3rem .6rem;">Kamailio 模块，做负载均衡与故障转移（本使命核心）</td></tr>
+<tr><td style="padding:.3rem .6rem;">registrar</td><td style="padding:.3rem .6rem;">Kamailio 模块，处理 REGISTER 注册</td></tr>
+</tbody>
+</table>
+
+<p class="small muted" style="margin-top:2rem;">来源：<a href="https://www.rfc-editor.org/rfc/rfc3261.txt">RFC 3261</a>、<a href="https://www.kamailio.org/wikidocs/cookbooks/5.8.x/core/">Kamailio Core Cookbook</a>。回到 <a href="../lessons/0001-knowing-kamailio.html">第 1 课</a>。</p>

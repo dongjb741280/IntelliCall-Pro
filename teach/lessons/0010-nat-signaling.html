@@ -1,0 +1,127 @@
+<title>第 10 课 · NAT 信令侧：rport 与 received</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>NAT 信令侧：rport 与 received</h1>
+<p class="lede">前九课全在回环（127.0.0.1）里跑，Via/Contact 里的地址和真实源永远一致，所以从没出过「响应回不去」的问题。NAT 把这条假设砸碎了：客户端报的地址，和服务器看到的地址，对不上了。这一课专治这个。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>MISSION 第三条「定位并修复 NAT / 超时 / 无响应」——NAT 是其中最难、也最能暴露「对 SIP 地址语义理解」的一环。trunk 架构里运营商和 FreeSWITCH 之间一旦隔 NAT，信令、媒体两路都会断，这一课先解决信令那一路。
+</div>
+
+<h2>1. NAT 为什么断 SIP：地址「对不上」</h2>
+<p>SIP 有个与生俱来的脆弱点：<b>消息里写的地址，和包实际的源地址，是两个东西</b>。客户端在 <code>Via</code>/<code>Contact</code> 里写的是它自己认为的地址。NAT 之后：</p>
+<div class="figure">
+<pre>客户端在 NAT 后面：
+  它「以为」自己是   10.0.0.5:5099   ← 写进 Via / Contact
+  服务器「看到」它来自 公网IP:端口      ← 包的真实源地址
+
+服务器照 Via 里的 10.0.0.5 回包 → 回到一个不存在的地方 → 客户端石沉大海</pre>
+</div>
+<p>这就是为什么 NAT 后的 SIP 客户端「能发不能收」：请求出去了，响应永远回不来。</p>
+
+<h2>2. 用一个脚本把症状复现出来</h2>
+<p><code>nat-test.py</code> 模拟这个场景：Via/Contact 里写假私网 <code>10.0.0.5:5099</code>，但包实际从 <code>127.0.0.1:5090</code> 发出。</p>
+<pre><code># 先跑「无 NAT 处理」的 minimal.cfg
+kamailio -f teach/kamailio/minimal.cfg -Y /tmp/kamailio-run -DD -E
+
+# 另开终端
+python3 teach/kamailio/nat-test.py</code></pre>
+<div class="sip-msg figure"><span class="part" data-label="服务器照 Via 里的 10.0.0.5:5099 回包，回到不存在的地方">（超时，收不到响应）</span></div>
+<p>这就是不做 NAT 处理时的症状：客户端「石沉大海」。Kamailio 的 <code>sl_send_reply</code> 老实照 Via 头里的地址回包，它不知道那个地址是假的。</p>
+
+<h2>3. force_rport：让响应回「真实源」</h2>
+<p>RFC 3581 给了一个机制，叫 <b>rport</b>：服务器别信 Via 里写的地址，记下包<b>真实</b>的源地址，响应就发回那里。Kamailio 里对应的是核心函数 <code>force_rport()</code>：</p>
+<pre><code>request_route {
+    force_rport();          # 给 Via 加 rport + received，响应回真实源
+    if (is_method("OPTIONS") && !$rU) { sl_send_reply("200", "OK"); exit; }
+    sl_send_reply("404", "Not Found");
+}</code></pre>
+<p>切到 <code>nat.cfg</code> 再跑同一个脚本：</p>
+<pre><code>kamailio -f teach/kamailio/nat.cfg -Y /tmp/kamailio-run -DD -E
+python3 teach/kamailio/nat-test.py</code></pre>
+<div class="sip-msg figure"><span class="part" data-label="响应回来了，且 Via 被补上了真实源">SIP/2.0 200 OK
+Via: SIP/2.0/UDP 10.0.0.5:5099;branch=z9hG4bK-nat1;<b>rport=5090;received=127.0.0.1</b></span></div>
+<p>看那多出来的两个参数——这就是 <code>force_rport()</code> 干的活：</p>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">参数</th><th style="padding:.4rem .6rem;">记录什么</th><th style="padding:.4rem .6rem;">解决什么</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><code>rport=5090</code></td><td style="padding:.3rem .6rem;">真实源<b>端口</b></td><td style="padding:.3rem .6rem;">端口被 NAT 改过</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>received=127.0.0.1</code></td><td style="padding:.3rem .6rem;">真实源<b>IP</b></td><td style="padding:.3rem .6rem;">IP 是私网、公网不可达</td></tr>
+</tbody>
+</table>
+<p>服务器有了这两个，回包就不再照 Via 里的假地址，而是照真实源发——响应终于能回得去。</p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+<b>非显然点：</b><code>force_rport()</code> 是 Kamailio <b>核心函数</b>，不属于 nathelper。而且它<b>一个函数就同时加了 rport 和 received</b>——别以为还要再补一个 add_rcv_param（那个是给 Contact 加 received、配合 registrar 用的，本课用不上）。
+</blockquote>
+
+<h2>4. 另一个半场：fix_nated_contact 重写 Contact</h2>
+<p><code>force_rport</code> 只解决了「<b>响应</b>怎么回去」。但 NAT 还有后半场：<b>后续请求</b>（BYE / re-INVITE）怎么找到你？它们靠的是 <code>Contact</code>——而 Contact 里写的还是私网 IP。</p>
+<p>于是 nathelper 提供 <code>fix_nated_contact()</code>：把 Contact 里的私网地址直接<b>重写</b>成真实源地址。这样对端之后发起 BYE 时，就会打到可达的地址上。</p>
+<pre><code># flag 2 = 比较「Via 里的地址」和「真实源 IP」，不一致 → 判定 NAT 后
+if (nat_uac_test("2")) {
+    fix_nated_contact();   # 把 Contact 重写为真实源
+}</code></pre>
+<p>本课的 OPTIONS 演示里看不到它的效果——OPTIONS 没有后续请求，Contact 改没改不影响。它真正的舞台是<b>建立对话之后</b>（第 7 课的 BYE）和<b>注册</b>（第 8 课的 usrloc 存 Contact）。<code>nat.cfg</code> 已经把它写好了，等后面把 NAT 和注册、完整呼叫拼起来时自然生效。</p>
+
+<h2>5. 两个半场 + 还没碰的媒体</h2>
+<div class="figure">
+<pre>信令 NAT（本课，纯 Kamailio 配置）
+  响应路由   force_rport()          → Via 加 rport/received
+  Contact    fix_nated_contact()    → Contact 重写为真实源
+
+媒体 NAT（下一课，要额外装 rtpengine 守护进程）
+  SDP 重写   把 c= 里的私网 IP 换掉
+  RTP 中继   rtpengine 转发语音流</pre>
+</div>
+<p>为什么媒体要单独一个守护进程？因为 SDP 里 <code>c=IN IP4 10.0.0.5</code> 也是私网 IP——就算信令通了，RTP 语音包照样发不过去。Kamailio 只碰信令，媒体重写得靠 <code>rtpengine</code> 这种专门的进程。这是生产配置里 <code>WITH_NAT</code> 默认注释掉的原因：不装 rtpengine，就只配信令侧，别硬开媒体侧。</p>
+
+<h2>练习：检验一下</h2>
+<div id="quiz10" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p>RFC 3581（rport 扩展）与 RFC 3261 第 18 章（服务器如何处理请求的源地址）；Kamailio <a href="https://www.kamailio.org/docs/modules/stable/modules/nathelper.html">nathelper 模块文档</a>（fix_nated_contact / nat_uac_test 的 flag 表）。核心函数 force_rport 见 Core Cookbook。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「fix_nated_register 和 fix_nated_contact 差在哪」「nat_uac_test 的十几个 flag 各自测什么」。下一课攻<b>媒体侧 NAT</b>——需要装 rtpengine，或者先做个<b>NAT + 注册 + 完整呼叫</b>的三合一，把 force_rport 和 fix_nated_contact 的效果在一个真实对话里一次看全。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz10', [
+  {
+    prompt: 'NAT 为什么断 SIP 信令？',
+    options: ['Via/Contact 里是私网 IP，响应回不去', 'SIP 不支持 NAT', '端口冲突', '编解码不兼容'],
+    answer: 0,
+    explain: '客户端在 Via/Contact 里写的是私网 IP，服务器照它回包就回到不存在的地方，客户端收不到响应。'
+  },
+  {
+    prompt: 'force_rport() 做什么？',
+    options: ['给 Via 加 rport+received，响应回真实源', '重写 Contact', '重写 SDP', '加密 Via'],
+    answer: 0,
+    explain: 'force_rport() 是核心函数，给 Via 加 rport（真实源端口）和 received（真实源 IP），响应发回真实源。'
+  },
+  {
+    prompt: 'rport 和 received 分别记录什么？',
+    options: ['真实源端口 / 真实源 IP', '真实源 IP / 真实源端口', '都记 IP', '都记端口'],
+    answer: 0,
+    explain: 'rport=真实源端口（NAT 改过端口），received=真实源 IP（私网 IP 公网不可达）。'
+  },
+  {
+    prompt: 'fix_nated_contact() 解决的是哪半场？',
+    options: ['后续请求的 Contact 定位', '响应的路由', 'SDP 里的媒体地址', '注册的鉴权'],
+    answer: 0,
+    explain: 'fix_nated_contact 把 Contact 里的私网 IP 重写为真实源，让后续 in-dialog 请求（BYE/re-INVITE）能定位到对端。'
+  },
+  {
+    prompt: '媒体侧 NAT 为什么需要一个独立守护进程（rtpengine）？',
+    options: ['SDP 的 c= 私网 IP 需重写，RTP 需中继', 'Kamailio 不支持 UDP', '性能不够', '加密要求'],
+    answer: 0,
+    explain: 'SDP 里 c= 也是私网 IP，且 RTP 语音流要转发——Kamailio 只碰信令，媒体重写和中继靠 rtpengine。'
+  }
+]);
+</script>

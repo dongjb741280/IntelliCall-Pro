@@ -1,0 +1,128 @@
+<title>第 2 课 · 跑起 Kamailio</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>跑起 Kamailio：应答第一条 SIP 消息</h1>
+<p class="lede">你已经装好了 Kamailio 6.1.4（arm64/darwin）。这一课让它真正跑起来，并用一个 OPTIONS 探测亲眼看到它回 200 OK。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>HA 前置的第一块砖，是让 Kamailio 作为一个活的 SIP 端点运行。本课只做一件事——<em>启动 + 收到请求 + 回响应</em>，后面所有路由逻辑都长在这条骨架上。
+</div>
+
+<h2>1. 三个启动参数，先认识</h2>
+<p>安装后二进制在 <code>/opt/homebrew/sbin/kamailio</code>。启动它最常用这几个参数：</p>
+
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">参数</th><th style="padding:.4rem .6rem;">作用</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><code>-f 文件</code></td><td style="padding:.3rem .6rem;">指定配置文件（默认指向 /usr/local，必须显式给）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>-Y 目录</code></td><td style="padding:.3rem .6rem;">运行时目录（放 pid、socket）。macOS 上 <code>/var/run</code> 普通用户写不了，要改到可写目录</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>-DD</code></td><td style="padding:.3rem .6rem;">不 daemonize（前台运行），方便观察与 Ctrl-C 停止</td></tr>
+<tr><td style="padding:.3rem .6rem;"><code>-E</code></td><td style="padding:.3rem .6rem;">日志打到 stderr，直接看终端</td></tr>
+</tbody>
+</table>
+
+<p>建议先把二进制加进 PATH：<code>export PATH="/opt/homebrew/sbin:$PATH"</code>，以后直接敲 <code>kamailio</code>。</p>
+
+<h2>2. 一个最小配置</h2>
+<p>Kamailio 的行为全由一个脚本文件决定。下面是本课用的最小配置（完整文件在 <a href="../kamailio/minimal.cfg">teach/kamailio/minimal.cfg</a>），核心只有三块：</p>
+
+<pre><code># 全局参数
+listen=udp:127.0.0.1:5060
+
+# 模块路径 + 加载模块
+mpath="/opt/homebrew/lib64/kamailio/modules"
+loadmodule "sl.so"        # 无状态应答
+loadmodule "pv.so"        # 伪变量 $rm/$ru
+loadmodule "xlog.so"      # 日志
+loadmodule "textops.so"   # is_method()
+
+# 请求处理入口
+request_route {
+    if (is_method("OPTIONS")) {
+        sl_send_reply("200", "OK");
+        exit;
+    }
+    sl_send_reply("404", "Not Found");
+}</code></pre>
+
+<p>记三个点：</p>
+<ul>
+  <li><code>request_route</code> 是<b>每个 SIP 请求的入口</b>——Kamailio 每收到一条请求消息，就进来跑一遍。</li>
+  <li><code>sl_send_reply</code> 来自 <b>sl（stateless）模块</b>，做<b>无状态</b>应答：不记住这次请求，直接按消息内容回一个响应。适合 OPTIONS 这种简单探测。</li>
+  <li><code>is_method()</code> 来自 <b>textops</b> 模块，判断请求方法。</li>
+</ul>
+
+<h2>3. 动手：三步闭环</h2>
+
+<h3>步骤 ① 启动</h3>
+<pre><code>mkdir -p /tmp/kamailio-run
+kamailio -f teach/kamailio/minimal.cfg -Y /tmp/kamailio-run -DD -E</code></pre>
+<p>看到 <code>Listening on udp: 127.0.0.1:5060</code> 就说明起来了。让它保持前台运行，另开一个终端做下一步。</p>
+
+<h3>步骤 ② 发一个 OPTIONS</h3>
+<p>用一个脚本发探测请求（完整文件在 <a href="../kamailio/send-options.py">teach/kamailio/send-options.py</a>）：</p>
+<pre><code>python3 teach/kamailio/send-options.py</code></pre>
+
+<h3>步骤 ③ 看到 200 OK</h3>
+<p>你应该收到这样一条响应：</p>
+
+<div class="sip-msg figure"><span class="part" data-label="状态行：SIP/2.0 + 200 = 成功">SIP/2.0 200 OK</span>
+<span class="part" data-label="Via：从请求里原样复制回来，响应沿它反向路由">Via: SIP/2.0/UDP 127.0.0.1:5090;branch=z9hG4bK-test</span>
+From: &lt;sip:alice@127.0.0.1&gt;;tag=test1
+<span class="part" data-label="To：Kamailio 补上了自己的 tag">To: &lt;sip:1001@127.0.0.1&gt;;tag=9dd61ff61e802d8e</span>
+Call-ID: test-12345@127.0.0.1
+CSeq: 1 OPTIONS
+<span class="part" data-label="Server：标识是 Kamailio 6.1.4 应答的">Server: kamailio (6.1.4 (arm64/darwin))</span>
+Content-Length: 0</div>
+
+<h2>4. 一个必须懂的非显然点：响应沿 Via 反向走</h2>
+<p>如果你发完 OPTIONS 却<b>收不到</b>响应，十有八九是这个原因：</p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+SIP 的<b>响应不按「包的源地址」返回</b>，而是沿请求里的 <code>Via</code> 头<b>反向</b>逐跳返回。Kamailio 把 200 OK 发到 Via 头里写的 <code>127.0.0.1:5090</code>——所以你的客户端必须<b>真的 bind 在 5090 端口</b>上，否则响应发去了一个没人在听的端口。
+</blockquote>
+<p>这就是为什么探测脚本里有一行 <code>s.bind(("127.0.0.1", 5090))</code>，且端口号必须与 Via 头一致。这个机制是 SIP 路由的核心，后面做故障转移、NAT 处理都会反复用到。</p>
+
+<h2>练习：检验一下</h2>
+<div id="quiz2" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p><a href="https://www.kamailio.org/wikidocs/cookbooks/5.8.x/core/">Kamailio Core Cookbook</a> 的「Core Parameters」与「Route Blocks」两节——本课的启动参数与 <code>request_route</code> 都出自这里。<code>sl_send_reply</code> 见 sl 模块文档。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「无状态和有状态到底差在哪」「<code>-DD</code> 和 <code>-DDD</code> 什么区别」。下一课我们让 Kamailio 从「只会回 OPTIONS」进化到<b>转发（forward）真正的呼叫请求</b>——那才是 HA 前置的分流起点。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz2', [
+  {
+    prompt: '启动参数 -Y 指定的是什么？',
+    options: ['运行时目录', '配置文件', '监听端口', '日志级别'],
+    answer: 0,
+    explain: '-Y 指定运行时目录（放 pid/socket）。macOS 上默认 /var/run 普通用户写不了，所以要 -Y 指到 /tmp/kamailio-run 这类可写目录。'
+  },
+  {
+    prompt: 'sl 模块的 sl_send_reply 是什么性质的应答？',
+    options: ['无状态应答', '有状态应答', '事务型应答', '对话型应答'],
+    answer: 0,
+    explain: 'sl = stateless，无状态：不记住这次请求，直接按消息回一个响应。适合 OPTIONS 这种一次性探测；复杂的呼叫转发需要 tm（有状态）模块。'
+  },
+  {
+    prompt: 'SIP 响应沿哪条路径返回给请求方？',
+    options: ['Via 头反向', 'To 头反向', 'From 头反向', 'Call-ID 反向'],
+    answer: 0,
+    explain: '响应沿请求里的 Via 头反向逐跳返回，而不是按包的源地址。所以客户端必须 bind 到 Via 里写的端口，否则收不到响应——这是本课踩过的坑。'
+  },
+  {
+    prompt: 'request_route 块是什么的入口？',
+    options: ['每个 SIP 请求', '每个 SIP 响应', '每个 RTP 包', '每个定时器'],
+    answer: 0,
+    explain: 'request_route 是每个 SIP 请求的入口；响应由另一类路由块（reply_route/onreply_route）处理，RTP 媒体 Kamailio 根本不碰。'
+  }
+]);
+</script>

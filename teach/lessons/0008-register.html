@@ -1,0 +1,144 @@
+<title>第 8 课 · 注册：REGISTER + usrloc</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>注册：REGISTER + usrloc</h1>
+<p class="lede">前七课 Kamailio 都在「转发」——把请求原样搬给下一跳。但 SIP 还有个前置问题：你拨 alice，网络怎么知道 alice 此刻在哪台机器、哪个端口？答案是一条我们还没发过的消息：REGISTER。它把「你是谁」和「你在哪」绑在一起。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>MISSION 的成功标准之一是「手写路由脚本处理注册与呼叫」。但读到本课结尾你会发现一个反转——IntelliCall-Pro 的生产配置对 REGISTER 直接回 403。搞懂「机制怎么做」和「这个部署为什么不用」，比会写 save()/lookup() 更接近架构师视角。
+</div>
+
+<h2>1. 注册解决：AoR 与 Contact 的绑定</h2>
+<p>两个概念，先把话说死：</p>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">概念</th><th style="padding:.4rem .6rem;">全称</th><th style="padding:.4rem .6rem;">含义</th><th style="padding:.4rem .6rem;">例子</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><b>AoR</b></td><td style="padding:.3rem .6rem;">Address of Record</td><td style="padding:.3rem .6rem;">你的「身份」，永远不变</td><td style="padding:.3rem .6rem;"><code>alice@192.168.1.4</code></td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>Contact</b></td><td style="padding:.3rem .6rem;">Contact</td><td style="padding:.3rem .6rem;">你的「地址」，随设备而变</td><td style="padding:.3rem .6rem;"><code>alice@127.0.0.1:5090</code></td></tr>
+</tbody>
+</table>
+<p>REGISTER 就是一条声明：「AoR <code>alice@域</code> 现在可以在 <code>alice@127.0.0.1:5090</code> 找到我」。Kamailio 用 <code>usrloc</code>（user location，用户位置）模块存这张表。</p>
+
+<h2>2. REGISTER 消息：最容易写错的是 Request-URI</h2>
+<div class="sip-msg figure">
+  <span class="part" data-label="不是 user@域！REGISTER 的 Request-URI 是「域本身」，因为「我是谁」写在 To 里">REGISTER sip:192.168.1.4 SIP/2.0</span>
+  <span class="part" data-label="From 和 To 是同一个 AoR（REGISTER 的特有结构）">From: &lt;sip:alice@192.168.1.4&gt;;tag=reg1
+To:   &lt;sip:alice@192.168.1.4&gt;</span>
+  <span class="part" data-label="真正要登记的地址在这里">Contact: &lt;sip:alice@127.0.0.1:5090&gt;</span>
+  <span class="part" data-label="有效期（秒），过期不续就注销">Expires: 300</span>
+</div>
+<p>对比 INVITE：INVITE 的 Request-URI 是「打给谁」（user@域）；REGISTER 的 Request-URI 是「在哪个域注册」（域）。<b>身份在 To 里，地址在 Contact 里</b>——这是 REGISTER 和别的请求最大的不同。</p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+<b>非显然点：</b>REGISTER 的 From 和 To 写的是<b>同一个 AoR</b>（都是 alice）。别把它当「从 A 发到 B」——REGISTER 是 alice 对自己位置的声明，不是呼叫。
+</blockquote>
+
+<h2>3. 机制：save() 写，lookup() 读</h2>
+<p>Kamailio 侧就两个函数，一进一出：</p>
+<div class="figure">
+<pre>REGISTER 进来  →  save("location")  把 (AoR → Contact) 写进 usrloc 表
+INVITE 进来    →  lookup("location")  按 Request-URI 查表，命中就重写 $ru = Contact</pre>
+</div>
+<p>对照 <code>register.cfg</code>：</p>
+<pre><code>if (is_method("REGISTER")) {
+    if (!save("location")) { sl_reply_error(); }   // 成功会自动回 200
+    exit;
+}
+if (is_method("INVITE")) {
+    if (!lookup("location")) { sl_send_reply("404", "Not Found"); exit; }
+    record_route();
+    t_relay();                                     // 发往注册的 Contact
+}</code></pre>
+<p>关键差异在 INVITE 分支：第 4 课的 dispatch.cfg 是 <code>ds_select_dst()</code> 选一台 FS；这里换成 <code>lookup("location")</code>，把呼叫精确送到<b>那个用户注册的地址</b>。前者是「负载均衡到池」，后者是「按名找人」。</p>
+<p><code>usrloc</code> 的 <code>db_mode=0</code> 是内存模式——绑定只活在进程里，重启即丢。生产要跨重启持久化就用 <code>db_mode=1</code>（写数据库）。教学用 0 够了。</p>
+
+<h2>4. 跑通：注册后，呼叫被「按名」送回来</h2>
+<pre><code>python3 teach/kamailio/register.py</code></pre>
+<p>脚本做了两件事，合起来就是证据链：</p>
+<ol style="line-height:1.7;">
+<li>以 alice 发 REGISTER，收到 200 —— 绑定已存下。</li>
+<li>以 bob 发 INVITE 到 <code>alice@域</code> —— 这个 INVITE <b>回到了我们自己的 socket</b>（5090），而不是发去 FreeSWITCH。</li>
+</ol>
+<p>第 2 步就是 <code>lookup()</code> 的铁证：bob 拨的是 <code>alice@192.168.1.4</code>，但到达时 Request-URI 已被重写成注册的 Contact <code>alice@127.0.0.1:5090</code>。若没注册，它会走 FreeSWITCH；注册后，它按 usrloc 表「找到」了 alice。</p>
+<p>想看注册表长啥样，另开终端：</p>
+<pre><code>kamcmd -s /tmp/kamailio-run/kamailio_ctl ul.dump</code></pre>
+
+<h2>5. 反转：IntelliCall-Pro 生产配置为何拒绝 REGISTER</h2>
+<p>现在回到仓库里的 <code>configs/kamailio/kamailio.cfg</code>，看它怎么处理注册：</p>
+<pre><code># 不处理注册（FS 池无本地注册）
+if (is_method("REGISTER")) {
+    sl_send_reply("403", "Forbidden");
+    exit;
+}</code></pre>
+<p>它<b>故意</b>回 403。为什么一个「HA 前置」要拒绝注册？因为这是 <b>trunk 架构</b>：</p>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;"></th><th style="padding:.4rem .6rem;">端点注册架构</th><th style="padding:.4rem .6rem;">trunk 架构（本项目）</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><b>呼叫从哪来</b></td><td style="padding:.3rem .6rem;">注册的话机 / 软电话</td><td style="padding:.3rem .6rem;">运营商 PSTN/SIP trunk</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>Kamailio 角色</b></td><td style="padding:.3rem .6rem;">registrar + proxy（按注册路由）</td><td style="padding:.3rem .6rem;">dispatcher 负载均衡</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>要不要注册</b></td><td style="padding:.3rem .6rem;">要（话机必须先上线）</td><td style="padding:.3rem .6rem;">不要（trunk 固定 IP，无注册概念）</td></tr>
+</tbody>
+</table>
+<p>所以这不是「生产配置忘了做注册」，而是<b>机制能力与本部署选择的分离</b>：MISSION 要求你会写 <code>save()</code>/<code>lookup()</code>（本课已会），但 IntelliCall-Pro 的 FS 池是「无本地长态」的——用户状态在 FreeSWITCH 那边，Kamailio 只做无状态转发 + 负载均衡，注册与否与它无关。</p>
+
+<h2>6. 一张图收束两类架构</h2>
+<div class="figure">
+<pre>端点注册（本课 register.cfg）         trunk 前置（生产 kamailio.cfg）
+
+  话机 ──REGISTER──▶ Kamailio            运营商 trunk ──INVITE──▶ Kamailio
+          usrloc 存绑定                        │
+  话机 ──INVITE────▶ lookup ──▶ 命中          │ dispatcher 选一台 FS
+                     ｜ 送 Contact            ▼
+                     ▼                    FreeSWITCH 池 ×N
+              注册的话机                      （无本地注册，403）</pre>
+</div>
+
+<h2>练习：检验一下</h2>
+<div id="quiz8" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p>RFC 3261 <a href="https://www.rfc-editor.org/rfc/rfc3261.txt">第 10 章（Registrations）</a>；Kamailio <a href="https://www.kamailio.org/docs/modules/stable/modules/registrar.html">registrar 模块文档</a>（save/lookup）与 <a href="https://www.kamailio.org/docs/modules/stable/modules/usrloc.html">usrloc 模块文档</a>（db_mode）。生产侧对照 <code>configs/kamailio/kamailio.cfg</code> 第 98–102 行。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「多台 FS 时注册状态放哪」「db_mode=3（只写 DB 不写内存）和 1 的取舍」。下一课可以做<b>阶段总结</b>，或者攻<b>NAT 与拓扑隐藏</b>（nathelper / rtpengine）——trunk 架构里运营商和 FS 之间隔 NAT 时，媒体和信令都要特殊处理，这是 HA 前置上线的最后一个硬骨头。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz8', [
+  {
+    prompt: 'REGISTER 的 Request-URI 应该是什么？',
+    options: ['域本身（如 sip:192.168.1.4）', 'user@域（如 sip:alice@192.168.1.4）', 'Contact 地址', '空'],
+    answer: 0,
+    explain: 'REGISTER 的 Request-URI 是「在哪个域注册」，身份（AoR）写在 To 头里。'
+  },
+  {
+    prompt: 'AoR 和 Contact 的关系是？',
+    options: ['身份 vs 可达地址，REGISTER 把两者绑定', '同一个东西的两种写法', 'AoR 是 IP，Contact 是域名', '无关'],
+    answer: 0,
+    explain: 'AoR（alice@域）是不变的身份，Contact（alice@127.0.0.1:5090）是随设备而变的地址，REGISTER 声明二者的绑定。'
+  },
+  {
+    prompt: 'save("location") 和 lookup("location") 各做什么？',
+    options: ['写绑定 / 查绑定并重写 $ru', '查绑定 / 写绑定', '都只查不改', '都只写不查'],
+    answer: 0,
+    explain: 'save 把 AoR→Contact 写进 usrloc；lookup 按 Request-URI 查表，命中就把 $ru 重写为 Contact。'
+  },
+  {
+    prompt: 'usrloc 的 db_mode=0 意味着什么？',
+    options: ['内存模式，重启即丢', '只写数据库', '既写内存又写 DB', '禁用 usrloc'],
+    answer: 0,
+    explain: 'db_mode=0 是纯内存，绑定不跨重启；生产要持久化用 db_mode=1（写 DB）。'
+  },
+  {
+    prompt: 'IntelliCall-Pro 生产配置对 REGISTER 回 403，因为？',
+    options: ['trunk 架构，呼叫来自运营商，FS 池无本地注册', '没装 registrar 模块', '安全漏洞', '暂时没实现'],
+    answer: 0,
+    explain: '这是有意为之：trunk 架构里呼叫来自运营商 trunk（固定 IP），不是注册端点；Kamailio 只做 dispatcher 负载均衡，注册与它无关。'
+  }
+]);
+</script>

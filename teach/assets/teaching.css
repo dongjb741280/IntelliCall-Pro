@@ -1,0 +1,200 @@
+/* IntelliCall-Pro 教学空间共享样式
+   Tufte 风格：克制的排版、充足的留白、适合打印与复习。 */
+
+:root {
+  --bg: #fffff8;
+  --ink: #1a1a1a;
+  --ink-soft: #555;
+  --accent: #8a1f1f;          /* 深砖红，呼应中文古典 */
+  --accent-soft: #f3e6e0;
+  --rule: #ddd;
+  --code-bg: #f7f5f2;
+  --good: #1c6b3c;
+  --bad: #9b1c1c;
+  --mono: "SFMono-Regular", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  --serif: "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, "Times New Roman", serif;
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0 auto;
+  max-width: 46rem;
+  padding: 3rem 1.5rem 6rem;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 17px;
+  line-height: 1.72;
+}
+
+/* —— 标题 —— */
+h1, h2, h3, h4 {
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: .01em;
+}
+h1 { font-size: 2rem; margin: 0 0 .4rem; }
+h2 {
+  font-size: 1.35rem;
+  margin: 2.6rem 0 .7rem;
+  padding-bottom: .35rem;
+  border-bottom: 1px solid var(--rule);
+}
+h3 { font-size: 1.08rem; margin: 1.8rem 0 .5rem; }
+
+p { margin: .8rem 0; }
+a { color: var(--accent); text-decoration: none; border-bottom: 1px solid var(--accent-soft); }
+a:hover { border-bottom-color: var(--accent); }
+strong { font-weight: 600; }
+
+.lede { font-size: 1.08rem; color: var(--ink-soft); }
+.muted { color: var(--ink-soft); }
+.small { font-size: .85rem; }
+
+/* —— 使命锚点（每课开头） —— */
+.mission-anchor {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  padding: .6rem 1rem;
+  margin: 1.2rem 0 2rem;
+  color: var(--ink-soft);
+}
+.mission-anchor strong { color: var(--accent); }
+
+/* —— 术语 / 内联标注 —— */
+.term { font-weight: 600; border-bottom: 1px dotted var(--ink-soft); cursor: help; }
+
+/* —— 代码 —— */
+code, pre {
+  font-family: var(--mono);
+  font-size: .86em;
+}
+code {
+  background: var(--code-bg);
+  padding: .12em .35em;
+  border-radius: 3px;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+pre code { background: none; padding: 0; }
+
+/* —— 图示容器 —— */
+.figure {
+  margin: 1.4rem 0;
+  padding: 1rem 1.2rem;
+  background: #fbfaf6;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: .85rem;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+.figure .caption {
+  font-family: var(--serif);
+  font-size: .85rem;
+  color: var(--ink-soft);
+  margin-top: .6rem;
+}
+
+/* —— SIP 消息标注（hover 高亮部件） —— */
+.sip-msg { font-family: var(--mono); font-size: .82rem; line-height: 1.55; }
+.sip-msg .part {
+  position: relative;
+  cursor: help;
+}
+.sip-msg .part:hover { background: var(--accent-soft); outline: 1px solid var(--accent); border-radius: 2px; }
+.sip-msg .part::after {
+  content: attr(data-label);
+  position: absolute;
+  left: 0; top: 1.4em;
+  z-index: 2;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: .72rem;
+  padding: .1rem .45rem;
+  border-radius: 3px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s;
+}
+.sip-msg .part:hover::after { opacity: 1; }
+
+/* —— 测验 —— */
+.quiz { margin: 1.6rem 0; }
+.quiz .q {
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 1.1rem 1.2rem;
+  margin: 1rem 0;
+  background: #fcfbf7;
+}
+.quiz .q .prompt { font-weight: 600; margin-bottom: .6rem; }
+.quiz .opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: var(--serif);
+  font-size: .98rem;
+  padding: .5rem .8rem;
+  margin: .3rem 0;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+}
+.quiz .opt:hover { border-color: var(--accent); }
+.quiz .opt.correct { background: #e7f2ea; border-color: var(--good); color: var(--good); }
+.quiz .opt.wrong { background: #f9e7e7; border-color: var(--bad); color: var(--bad); }
+.quiz .opt:disabled { cursor: default; opacity: .85; }
+.quiz .explain {
+  display: none;
+  margin-top: .7rem;
+  padding: .6rem .8rem;
+  font-size: .9rem;
+  color: var(--ink-soft);
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+.quiz .explain.show { display: block; }
+.quiz .score {
+  font-weight: 600;
+  color: var(--accent);
+  margin-top: .4rem;
+  visibility: hidden;
+}
+
+/* —— 主源推荐 / 追问提醒（每课结尾） —— */
+.primary-source, .followup {
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: .9rem 1.1rem;
+  margin: 1.4rem 0;
+}
+.primary-source { background: #f4f1ea; }
+.followup { background: #eef3f6; }
+.primary-source h3, .followup h3 {
+  margin: 0 0 .3rem;
+  font-size: .95rem;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--ink-soft);
+}
+
+/* —— 打印 —— */
+@media print {
+  body { max-width: none; padding: 0; font-size: 12pt; }
+  .sip-msg .part::after { display: none; }
+  .quiz .opt { border-color: #999; }
+  .quiz .explain { display: block; }
+}

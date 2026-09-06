@@ -1,0 +1,129 @@
+<title>第 5 课 · record_route 与完整呼叫</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>record_route：让整通电话都经过 Kamailio</h1>
+<p class="lede">前几课只处理了「第一个请求」。但一通电话有 INVITE、ACK、BYE 一整串——record_route 就是让这一整串都回经 Kamailio 的机制。这是代理做 HA 的关键前提。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>HA 前置不能只把 INVITE 转发出去就不管了——后续的 ACK、BYE、re-INVITE 也必须经过 Kamailio，否则故障转移、录音、会话状态全都失效。record_route 正是为此而生。
+</div>
+
+<h2>1. 问题：一通电话不是「一个请求」</h2>
+<p>SIP 建立一通电话是一个<b>事务序列</b>，前后有多个请求：</p>
+<div class="figure">
+<pre>INVITE ──▶ 100 Trying / 180 Ringing / 200 OK ──▶ ACK ──▶ (通话) ──▶ BYE ──▶ 200 OK</pre>
+</div>
+<p>第 4 课的 dispatcher 只把 <b>INVITE</b> 转发给了 FreeSWITCH。如果后面的 ACK、BYE 不经过 Kamailio，那 Kamailio 就「丢」了这个对话——它不知道这通电话什么时候挂的、后续请求该转给谁。HA 前置必须「留在路径上」。</p>
+
+<h2>2. record_route：把自己写进「回程路线」</h2>
+<p>机制分四步（来自 <a href="https://www.rfc-editor.org/rfc/rfc3261.txt">RFC 3261</a>）：</p>
+
+<ol>
+  <li><b>转发时</b>：Kamailio 调 <code>record_route()</code>，把自己加进 INVITE 的 <code>Record-Route</code> 头。</li>
+  <li><b>响应时</b>：FreeSWITCH 回 200 OK，把 <code>Record-Route</code> 原样带回来。</li>
+  <li><b>客户端记下</b>：客户端（话机）把 200 里的 Record-Route 反转，变成自己的 <code>Route</code> 集。</li>
+  <li><b>后续请求</b>：ACK、BYE 带着 <code>Route</code> 头，第一个跳就是 Kamailio，于是又回到它这里。</li>
+</ol>
+
+<div class="figure">
+<pre>INVITE:   话机 ──▶ Kamailio(record_route) ──▶ FS     Kamailio 把自己写进 Record-Route
+200 OK:   话机 ◀── Kamailio ◀── FS                   响应带回 Record-Route
+ACK/BYE:  话机 ──Route:kamailio──▶ Kamailio ──▶ FS   后续请求沿 Route 回经 Kamailio</pre>
+</div>
+
+<p><b>没有 record_route 会怎样？</b> 后续请求会按 Contact 头<b>直连</b> FreeSWITCH，绕过 Kamailio。代理就变成了「只中转第一跳的看门人」，后面的对话状态它一概不知——故障转移、会话级策略全都失效。</p>
+
+<h2>3. 配套的另一半：loose_route 处理回程请求</h2>
+<p>后续请求回到 Kamailio 时，Kamailio 怎么知道「这是老对话的请求，不是新呼叫」？靠两件事：</p>
+
+<pre><code># 判断是否 in-dialog：To 头带 tag 就是已建立的对话
+if (has_totag()) {
+    # loose_route：按 Route 头的下一个跳转发，保持 Route 集
+    if (loose_route()) {
+        route(RELAY);              # 转发到 Route 指定的下一跳（即原 FS）
+    } else {
+        sl_send_reply("404", "Not here");
+    }
+    exit;
+}</code></pre>
+
+<ul>
+  <li><code>has_totag()</code>：新呼叫的 To 头没有 tag；对话建立后（响应回带 tag），后续请求的 To 头都有 tag。这是区分「新呼叫 vs 老对话」的标准办法。</li>
+  <li><code>loose_route()</code>：解析 Route 头，把请求转发到 Route 集里的下一跳。这样 BYE 会回到当初接电话的那台 FreeSWITCH。</li>
+</ul>
+
+<p>这段代码就是你项目 <code>configs/kamailio/kamailio.cfg</code> 第 82-90 行的原文——第 4 课我提到「生产版结构一致」，这段就是证据。</p>
+
+<h2>4. 动手：实测两个关键事实</h2>
+<p>启动 Kamailio 后（<code>kamailio -f teach/kamailio/dispatch.cfg -Y /tmp/kamailio-run -DD -E</code>），做两个实验。</p>
+
+<h3>① 发 INVITE：证明「转发」成功</h3>
+<pre><code>python3 teach/kamailio/send-invite.py 81000</code></pre>
+<p>你会收到两个响应：</p>
+<div class="sip-msg figure"><span class="part" data-label="Kamailio 自己回的临时响应（有状态代理自动回 100 Trying）">SIP/2.0 100 trying -- your call is important to us</span>
+<span class="part" data-label="FreeSWITCH 回的鉴权挑战（internal 默认 auth-calls=true）">SIP/2.0 407 Proxy Authentication Required</span></div>
+<p>100 来自 Kamailio（Server: kamailio），407 来自 FreeSWITCH（User-Agent: FreeSWITCH）——两条加一起证明 INVITE 确实转发到了 FreeSWITCH。</p>
+
+<h3>② 发 OPTIONS：证明 record_route 生效</h3>
+<pre><code>python3 teach/kamailio/send-options.py</code></pre>
+<p>200 OK 响应里带着这样一条：</p>
+<div class="sip-msg figure"><span class="part" data-label="Kamailio 自己加的头，lr 表示 loose routing，ftag 是 From 的 tag">Record-Route: &lt;sip:127.0.0.1;lr;ftag=rr1&gt;</span>
+<span class="part" data-label="200 由 FreeSWITCH 生成">User-Agent: FreeSWITCH-mod_sofia/1.10.13</span></div>
+<p><b>这条 Record-Route 就是 record_route() 生效的铁证</b>——Kamailio 把自己（<code>127.0.0.1</code>，带 <code>lr</code>）写进了回程路线。真实话机拿到它，后续 ACK/BYE 就会带着它回来。</p>
+
+<h2>5. 两个非显然点</h2>
+
+<p><b>① 为什么必须「有状态」才能 record_route？</b></p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+record_route 和 t_relay 是<b>绑定的</b>。record_route 只是往消息里塞一个头，真正「记住」这个对话、让后续请求能按 Route 正确转发，靠的是 tm 模块的有状态事务。这就是为什么真实呼叫转发必须用 <code>t_relay</code>（第 3 课），而不是 <code>sl_send_reply</code> 那种无状态应答。
+</blockquote>
+
+<p><b>② 为什么 INVITE 的 407 里看不到 Record-Route？</b></p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+Record-Route 只在 <b>2xx 建立对话</b>时才会被复制进响应。407（鉴权挑战）是非 2xx，它不会建立对话，FreeSWITCH 也就不回带 Record-Route——这是 RFC 3261 的行为，不是 bug。所以要看 Record-Route，得等一个 2xx（本课用 OPTIONS 的 200 来演示，因为 internal profile 对 INVITE 要先鉴权）。
+</blockquote>
+
+<h2>练习：检验一下</h2>
+<div id="quiz5" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p><a href="https://www.rfc-editor.org/rfc/rfc3261.txt">RFC 3261</a> 第 16.6 节「Record-Route」与第 16.12 节「Route and Record-Route」。rr 模块的 <code>record_route</code> / <code>loose_route</code> 见 <a href="https://www.kamailio.org/docs/modules/stable/">rr 模块文档</a>。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「<code>lr</code> 标志是干嘛的」「strict routing 和 loose routing 差在哪」。到这里，你已经把 Kamailio 作为 FreeSWITCH 前置的核心机制都摸了一遍。下一课可以做一个<b>阶段性总结</b>，把五课串成一条完整的「信令前置」链路。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz5', [
+  {
+    prompt: 'record_route 的作用是什么？',
+    options: ['后续请求回经代理', '压缩消息体积', '加密信令内容', '加速响应返回'],
+    answer: 0,
+    explain: 'record_route 把代理写进 Record-Route 头，让后续的 ACK/BYE 等 in-dialog 请求也回经代理，代理才能保持对话状态。'
+  },
+  {
+    prompt: '如何判断一个请求是否属于已建立的对话？',
+    options: ['has_totag()', 'is_method()', 'has_totag 且 loose_route', '检查 Call-ID'],
+    answer: 0,
+    explain: 'has_totag() 检查 To 头是否带 tag——对话建立后（响应回带 tag），后续请求的 To 头都有 tag。'
+  },
+  {
+    prompt: '没有 record_route，后续请求会怎么走？',
+    options: ['按 Contact 直连', '按 Via 反向走', '被代理丢弃', '自动重试'],
+    answer: 0,
+    explain: '没有 Record-Route，后续请求会按 Contact 头直连对端，绕过代理，代理就丢失了对话。'
+  },
+  {
+    prompt: 'loose_route() 做什么？',
+    options: ['按 Route 转发', '重写请求 URI', '生成新分支', '删除 Via 头'],
+    answer: 0,
+    explain: 'loose_route() 解析 Route 头，把 in-dialog 请求转发到 Route 集里的下一跳（即当初的 FreeSWITCH）。'
+  }
+]);
+</script>

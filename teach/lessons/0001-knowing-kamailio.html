@@ -1,0 +1,124 @@
+<title>第 1 课 · 认识 Kamailio</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>认识 Kamailio：只碰「信令」的 SIP 代理</h1>
+<p class="lede">在动手搭环境之前，先用 5 分钟建立正确的心智模型——这是后面所有课程的地基。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>在 FreeSWITCH 集群前放一台 Kamailio，做 SIP 信令的负载均衡与故障转移（高可用前置）。本课回答一个总问题——<em>为什么是 Kamailio，它到底做什么？</em>
+</div>
+
+<h2>1. 一通电话，其实有两条流量</h2>
+<p>很多人以为"打电话"是一件事，其实是<b>两件完全独立的事</b>：</p>
+
+<div class="figure">
+<pre>「喂，你好」  ←——— 这是 <b>媒体</b>（RTP）：通话的声音本身，逐包实时传输
+「谁在打给谁、如何建立、何时挂断」 ←——— 这是 <b>信令</b>（SIP）：通话的"手续"</pre>
+<div class="caption">媒体负责「听」，信令负责「约」。</div>
+</div>
+
+<ul>
+  <li><span class="term" title="Session Initiation Protocol">SIP</span>：<b>信令</b>协议。回答"怎么建立、怎么结束、转给谁"。</li>
+  <li><span class="term" title="Real-time Transport Protocol">RTP</span>：<b>媒体</b>协议。承载通话的实时声音流。</li>
+</ul>
+
+<p>这条区分是本课最重要的一课，因为它直接决定 Kamailio 的定位：<b>Kamailio 只处理 SIP 信令，从不碰 RTP 媒体。</b>声音不经过它，所以它非常"轻"——一台 Kamailio 能扛住海量呼叫的信令，这正是它能做高可用前置的根本原因。</p>
+
+<h2>2. Kamailio 站在 FreeSWITCH 前面，做什么？</h2>
+
+<div class="figure">
+<pre>                          ┌─────────────┐
+ SIP 客户端 ──SIP──▶ │  Kamailio   │──SIP──▶ ┌─ FreeSWITCH A
+ （话机/网关）         │  （信令代理） │          ├─ FreeSWITCH B
+                          └─────────────┘          └─ FreeSWITCH C
+        RTP（声音）不经过 Kamailio，直达某台 FreeSWITCH / 两端直连</pre>
+<div class="caption">Kamailio 是"总机接线员"：它不接电话，只负责把每一通呼叫分拣到正确的分机。</div>
+</div>
+
+<p>它站在集群前做三件事：</p>
+<ol>
+  <li><b>路由</b>：把每个呼叫（SIP 请求）转发到某一台 FreeSWITCH。</li>
+  <li><b>负载均衡</b>：轮流/按算法把呼叫分摊到 A、B、C。</li>
+  <li><b>故障转移</b>：某台 FreeSWITCH 挂了，自动把呼叫转到还活着的机器——这就是"高可用"。</li>
+</ol>
+
+<p>一句话记住：<b>FreeSWITCH「接」电话（信令+媒体都处理），Kamailio「分」电话（只处理信令）。</b></p>
+
+<h2>3. SIP 消息长什么样</h2>
+<p>SIP 是<b>纯文本协议</b>——像 HTTP 一样，你能直接读懂。一条消息分三部分：<b>起始行 + 若干头（Header）+ 可选正文（Body）</b>。下面是一条发起呼叫的 INVITE 请求，<b>把鼠标移到高亮处</b>看每个部件的含义：</p>
+
+<div class="sip-msg figure"><span class="part" data-label="起始行：方法=INVITE，URI=打给谁，版本=SIP/2.0">INVITE sip:1001@example.com SIP/2.0</span>
+<span class="part" data-label="Via：这条消息经过的路径（用于回程）">Via: SIP/2.0/UDP 192.168.1.5:5060;branch=z9hG4bK776</span>
+<span class="part" data-label="From：谁在打（发起方）">From: &lt;sip:alice@example.com&gt;;tag=abc123</span>
+<span class="part" data-label="To：打给谁（目标方）">To: &lt;sip:1001@example.com&gt;</span>
+<span class="part" data-label="Call-ID：这次对话的唯一标识">Call-ID: 4k3j2h1@192.168.1.5</span>
+<span class="part" data-label="CSeq：请求序号 + 方法（同一对话内递增）">CSeq: 1 INVITE</span>
+Contact: &lt;sip:alice@192.168.1.5:5060&gt;
+Content-Type: application/sdp
+Content-Length: 140
+
+<span class="part" data-label="Body：SDP，描述媒体（用什么编解码、端口）">v=0
+o=alice 2890844526 2890844526 IN IP4 192.168.1.5
+c=IN IP4 192.168.1.5
+m=audio 49172 RTP/AVP 0</span></div>
+
+<p>关键字段只需先认三个：<b>起始行</b>（什么动作 + 打给谁）、<b>From/To</b>（谁↔谁）、<b>Call-ID</b>（哪一通）。完整的字段清单见 <a href="../reference/sip-message-anatomy.html">SIP 消息速查</a>。</p>
+
+<h2>4. Kamailio 配置文件：三个层次</h2>
+<p>Kamailio 的所有行为都由一个配置文件（通常是 <code>kamailio.cfg</code>）决定。它由三层组成：</p>
+
+<pre><code># 1. 全局参数：进程监听什么地址、端口
+listen=udp:0.0.0.0:5060
+
+# 2. 加载模块：按需加载功能（dispatcher、registrar…）
+loadmodule "dispatcher.so"
+
+# 3. 路由块：处理消息的逻辑（这是你主要写的地方）
+request_route {
+    if (is_method("INVITE")) {
+        t_relay();    # 把 INVITE 转发出去
+    }
+}</code></pre>
+
+<p>其中 <code>request_route</code> 是<b>每个 SIP 请求的入口</b>——Kamailio 收到一条消息，就进这里跑一遍你的逻辑，决定转发、丢弃还是应答。后面每一课都在丰富这个入口里的内容。</p>
+
+<h2>练习：检验一下</h2>
+<p>不翻看上面，凭回忆作答。选完立刻看到反馈。</p>
+
+<div id="quiz1" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p><a href="https://www.kamailio.org/wikidocs/cookbooks/5.8.x/core/">Kamailio Core Cookbook（官方核心手册）</a>——配置语法与核心关键字的权威出处，本课第 4 节即源自它。想更轻松地入门，可先读 <a href="https://github.com/nickvsnetworking/kamailio-101-tutorial">「Kamailio Bytes」101 教程</a>。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>我是你的老师，任何不清楚的地方都可以继续问我——比如「SIP 和 HTTP 到底像不像」「Via 是干嘛的」。下一课我们将<b>动手装起 Kamailio，让它应答第一条 SIP 消息</b>。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz1', [
+  {
+    prompt: 'RTP 承载通话声音，它属于哪类流量？',
+    options: ['媒体流量', '信令流量', '控制流量', '管理流量'],
+    answer: 0,
+    explain: 'RTP（Real-time Transport Protocol）承载声音，是媒体流量；SIP 才是信令。Kamailio 默认只处理 SIP、不碰 RTP——这正是它够轻、能做高可用前置的根因。'
+  },
+  {
+    prompt: 'Kamailio 作为 FreeSWITCH 的前置，主要处理什么？',
+    options: ['SIP 信令', 'RTP 媒体', '语音转码', '话单计费'],
+    answer: 0,
+    explain: 'Kamailio 是 SIP 信令代理：只路由「如何建立/结束通话」的消息，把呼叫分派给后面的 FreeSWITCH；声音（RTP）由 FreeSWITCH 或两端直连处理。'
+  },
+  {
+    prompt: '在 SIP 消息中，哪个字段唯一标识一次对话？',
+    options: ['Call-ID', 'From', 'To', 'CSeq'],
+    answer: 0,
+    explain: 'Call-ID 是每通呼叫的全局唯一标识；From/To 只是双方地址，CSeq 是同一对话内请求的递增序号。'
+  }
+]);
+</script>

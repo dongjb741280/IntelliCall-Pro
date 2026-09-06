@@ -1,0 +1,139 @@
+<title>第 7 课 · 完整呼叫：从「事务」到「对话」</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>完整呼叫：INVITE → 200 → ACK → BYE</h1>
+<p class="lede">前六课都在跟「事务」打交道——发一个请求、收一串响应。这一课把镜头拉远：一通电话是一整个「对话」（dialog），它怎么诞生、怎么找路、怎么挂断，全靠 ACK 和 BYE 这两条之前从没发过的消息。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>HA 前置里 Kamailio 要转发的不只是第一个 INVITE，还有后续的 ACK、BYE、re-INVITE。能不能让「会话内请求」也正确回经自己，是 record_route 与 loose_route 的试金石——这也正是第 5、6 课埋下的伏笔。
+</div>
+
+<h2>1. 事务 vs 对话：一个字母之差，量级不同</h2>
+<p>先厘清两个最容易被混用的词：</p>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">概念</th><th style="padding:.4rem .6rem;">范围</th><th style="padding:.4rem .6rem;">标识</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><b>事务 transaction</b></td><td style="padding:.3rem .6rem;">一个请求 + 它触发的所有响应</td><td style="padding:.3rem .6rem;">Via 的 branch 参数</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>对话 dialog</b></td><td style="padding:.3rem .6rem;">一通电话的全程（建立到挂断）</td><td style="padding:.3rem .6rem;"><b>Call-ID + From-tag + To-tag</b> 三元组</td></tr>
+</tbody>
+</table>
+<p>关键细节：INVITE 发出去时，<code>To</code> 头<b>还没有 tag</b>。直到 FreeSWITCH 回 200，才在 <code>To</code> 里带上 tag。所以一个 dialog 是<b>在 200 OK 那一刻才「诞生」</b>的——在那之前只有事务，没有对话。</p>
+<p>脚本里打印的「对话三要素」就是在见证这个诞生：</p>
+<pre><code>Call-ID   = call-1@127.0.0.1     ← 我（alice）定的
+From-tag  = alice-tag            ← 我定的
+To-tag    = gv23eXm8a0vyS        ← FreeSWITCH 在 200 里才给我</code></pre>
+
+<h2>2. 三次握手：为什么 SIP 要单独一个 ACK</h2>
+<p>INVITE 到 200 之间可能隔很久——对方振铃、人工接听、甚至几秒的静音。SIP 于是把「最终确认」独立成一条消息：</p>
+<div class="sip-msg figure">
+  <span class="part" data-label="1. 我发起，带上 SDP offer（媒体提议）">INVITE  (CSeq 1)</span>
+  <span class="part" data-label="2. FreeSWITCH 应答，带上 SDP answer（媒体对答）">200 OK  (CSeq 1)</span>
+  <span class="part" data-label="3. 我确认收到，握手完成">ACK     (CSeq 1)</span>
+</div>
+<p>和 TCP 的 SYN / SYN-ACK / ACK 神似，但 TCP 的三次握手在<b>传输层自动完成</b>，SIP 的握手是<b>应用层的三条消息</b>，得你自己去发、自己去认。</p>
+
+<h2>3. 最易错点：ACK 是「新事务」</h2>
+<p>ACK 对 2xx 是一个<b>全新的独立事务</b>，所以它的 Via branch 必须<b>换一个</b>（脚本里是 <code>z9hG4bK-ack1</code>，INVITE 是 <code>z9hG4bK-inv1</code>）。</p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+<b>但 CSeq 仍然是 1</b>，不是 2。因为 ACK 属于 INVITE 那个事务——它只是给 200 补个确认，不开启新事务编号。CSeq 递增发生在 BYE（<code>CSeq: 2</code>）。
+</blockquote>
+<p>只有 ACK 对<b>非 2xx</b>（比如 407 鉴权挑战）才复用 INVITE 的 branch——那种 ACK 是 INVITE 事务内部的重传应答，不是新事务。这个区分面试常考，也最能暴露对「事务」的理解。</p>
+
+<h2>4. Record-Route → Route 集：后续请求怎么找路</h2>
+<p>INVITE 建立时，Kamailio 用 <code>record_route()</code> 把自己写进 200 的 <code>Record-Route</code>。那 ACK、BYE 这些<b>后续请求</b>怎么知道要走 Kamailio？答案：</p>
+<div class="figure">
+<pre>200 OK 里的 Record-Route（正序）:
+    Record-Route: &lt;sip:127.0.0.1;lr;ftag=alice-tag&gt;
+
+后续请求（ACK / BYE）的 Route（= Record-Route 反序）:
+    Route: &lt;sip:127.0.0.1;lr;ftag=alice-tag&gt;</pre>
+</div>
+<p>这就是 <b>loose routing</b>：请求先发给 Route 头里第一个地址（Kamailio），Kamailio 认出这是自己、剥掉这一条，再按 Request-URI（= 远端 Contact）转给 FreeSWITCH。只有一台 Kamailio 时「反序」看不出来，两台代理串联时才显形。</p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+<b>非显然点（我踩过的坑）：</b><code>Record-Route</code> 的值<b>已经自带尖括号</b> <code>&lt;…&gt;</code>。把它放进 Route 头时<b>原样照抄</b>，别再包一层。我一开始写成 <code>Route: &lt;&lt;sip:…&gt;&gt;</code>，结果 Kamailio 的 <code>loose_route()</code> 匹配不上自己，直接回了 <code>404 Not here</code>。
+</blockquote>
+
+<h2>5. CSeq：对话内每一方向的独立序号</h2>
+<div class="figure">
+<pre>方向 alice→FS:
+    INVITE   CSeq: 1 INVITE
+    ACK      CSeq: 1 ACK      ← 同事务，序号不变
+    BYE      CSeq: 2 BYE      ← 新事务，序号 +1</pre>
+</div>
+<p>CSeq 是<b>每个对话、每个方向独立</b>的。我们只发往一个方向（alice 挂断），所以看到 1、1、2。真实通话里 FreeSWITCH 若主动挂断，会用另一套独立的 CSeq 发 BYE 过来。</p>
+
+<h2>6. 完整八段流：一次通话的一生</h2>
+<pre>alice                    Kamailio                    FreeSWITCH
+  |  ① INVITE (offer)       |                            |
+  |------------------------&gt;|  ② INVITE                  |
+  |                         |---------------------------&gt;|
+  |  ③ 100 Trying           |                            |
+  |&lt;------------------------|                            |
+  |                         |  ④ 200 OK (answer)         |
+  |  ⑤ 200 OK (answer)      |&lt;---------------------------|
+  |&lt;------------------------|                            |
+  |  ⑥ ACK (CSeq 1)         |                            |
+  |------------------------&gt;|  ⑦ ACK                     |
+  |                         |---------------------------&gt;|
+  |  ⑧ BYE (CSeq 2)         |                            |
+  |------------------------&gt;|  ⑨ BYE                     |
+  |                         |---------------------------&gt;|
+  |  ⑩ 200 OK (CSeq 2)      |&lt;---------------------------|
+  |&lt;------------------------|                            |</pre>
+<p>跑一遍就看全：</p>
+<pre><code>python3 teach/kamailio/send-call.py 9196</code></pre>
+<p>9196 是 echo，立刻回 200，最适合看全程。81000 要 user 在线才接，否则会像上一课那样 180 振铃后超时。</p>
+
+<h2>7. 顺带一提：媒体去哪了</h2>
+<p>这八段消息里<b>没有一条经过媒体</b>。INVITE/200 里交换的 SDP 只是「商量好媒体怎么传」，真正的 RTP 语音流是 alice 和 FreeSWITCH 之间直连（或经 FS 转发），<b>Kamailio 只碰信令、不碰媒体</b>。这是本使命「Kamailio 前置」的核心分工，也是第 7 课之后一切媒体问题都归 FreeSWITCH、与 Kamailio 无关的原因。</p>
+
+<h2>练习：检验一下</h2>
+<div id="quiz7" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p>RFC 3261 的 <a href="https://www.rfc-editor.org/rfc/rfc3261.txt">第 12 章（Dialogs）</a>与第 17 章（Transactions），尤其「ACK 对 2xx 是独立事务、对非 2xx 复用 branch」的原文；Kamailio <a href="https://www.kamailio.org/docs/modules/stable/modules/rr.html">rr 模块文档</a>（record_route / loose_route 语义）。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「两台 Kamailio 串联时 Route 集怎么反序」「FreeSWITCH 主动挂断时 CSeq 从几开始」。下一课可以做<b>阶段总结</b>，或者攻<b>注册（REGISTER + usrloc）</b>——让话机先「上线」，Kamailio 才知道把呼叫往哪台 FS 送，这是 HA 前置真正闭环的一环。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz7', [
+  {
+    prompt: '一个 dialog 由哪三个字段唯一标识？',
+    options: ['Call-ID + From-tag + To-tag', 'Via branch + CSeq + Max-Forwards', '源 IP + 端口 + 传输协议', 'Request-URI + Contact + Route'],
+    answer: 0,
+    explain: 'dialog = Call-ID + From-tag + To-tag 三元组。To-tag 要等 200 才出现，所以 dialog 在 200 那一刻才诞生。'
+  },
+  {
+    prompt: 'ACK 对 2xx 的 Via branch 应该怎么处理？',
+    options: ['换一个新 branch（新事务）', '复用 INVITE 的 branch', '不写 branch', '跟 BYE 用同一个 branch'],
+    answer: 0,
+    explain: 'ACK 对 2xx 是独立的新事务，用新 branch；只有 ACK 对非 2xx 才复用 INVITE 的 branch。'
+  },
+  {
+    prompt: '后续请求（ACK/BYE）的 Route 集从哪里来？',
+    options: ['200 的 Record-Route 反序', 'INVITE 的 Contact 反序', '100 的 Via 反序', '手动写死'],
+    answer: 0,
+    explain: 'Route 集 = 200 响应里 Record-Route 头的反序，走 loose routing。'
+  },
+  {
+    prompt: 'BYE 的 CSeq 应该是多少？',
+    options: ['2（新事务，+1）', '1（跟 INVITE 一样）', '3', '任意值都行'],
+    answer: 0,
+    explain: 'INVITE CSeq=1、ACK CSeq=1（同事务）、BYE CSeq=2（新事务递增）。'
+  },
+  {
+    prompt: 'Kamailio 回 404 Not here 最可能因为什么？',
+    options: ['loose_route 匹配不上自己', 'FreeSWITCH 挂了', 'SDP 格式错误', 'CSeq 序号错了'],
+    answer: 0,
+    explain: 'in-dialog 请求的 Route 头若写错（如多包一层 <>），loose_route() 匹配不上 Kamailio 自己，dispatch.cfg 就回 404 Not here。'
+  }
+]);
+</script>

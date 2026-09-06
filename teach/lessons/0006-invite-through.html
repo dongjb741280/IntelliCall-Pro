@@ -1,0 +1,105 @@
+<title>第 6 课 · 打通 INVITE 三关</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>打通 INVITE：鉴权、ACL、context 三关</h1>
+<p class="lede">前五课讲清了机制，但「真打通一个 INVITE」还会撞上 FreeSWITCH 的三道默认防线。这一课是一次实战排障记录——从 407 一路排查到 200，每一步都是一个架构概念。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>Kamailio 前置上线时，FreeSWITCH 不再直接面对客户端。这三道防线（鉴权 / ACL / context）就是「谁该信任谁」的具体体现——这正是 HA 前置最容易踩、也最能体现架构决策的地方。
+</div>
+
+<h2>1. 起点：一个 INVITE 引发的 407</h2>
+<p>前几课的 OPTIONS 探测畅通无阻（FreeSWITCH 对 OPTIONS 免鉴权）。但一发 INVITE，就收到：</p>
+<div class="sip-msg figure">SIP/2.0 100 trying          ← Kamailio 回（转发成功）
+SIP/2.0 407 Proxy Authentication Required  ← FreeSWITCH 回（拒了）</div>
+<p>从这里开始，连续撞上三道防线。</p>
+
+<h2>2. 第一关：407 —— 鉴权（auth-calls）</h2>
+<p>FreeSWITCH internal profile 默认 <code>auth-calls=true</code>，要求 INVITE 带 Digest 认证。Kamailio 转发来的呼叫没带凭据，于是被 407 挑战。</p>
+<p>关键不是「关掉它」，而是想清楚：<b>鉴权应该放在哪一层？</b></p>
+
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">形态</th><th style="padding:.4rem .6rem;">鉴权位置</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><b>现在（测试）</b></td><td style="padding:.3rem .6rem;">FreeSWITCH 关掉鉴权，谁都能进</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>生产（正确）</b></td><td style="padding:.3rem .6rem;">Kamailio 用 auth 模块鉴权，FreeSWITCH 只信 Kamailio 的来源</td></tr>
+</tbody>
+</table>
+<p>这就是「<b>鉴权上移</b>」：Kamailio 是对外入口，trunk/话机的认证在它这一层统一做；FreeSWITCH 退居内网，不再直接面对客户端，也就无需自己鉴权。</p>
+
+<h2>3. 第二关：403 —— ACL（apply-inbound-acl）</h2>
+<p>关掉鉴权后，变成 403 Forbidden。这次是 FreeSWITCH 的 <b>ACL</b>：</p>
+<pre><code>&lt;param name="apply-inbound-acl" value="domains"/&gt;</code></pre>
+<p><code>domains</code> 这个 ACL 不是检查域名，而是<b>扫描 directory 用户的 <code>cidr=</code> 标签</b>，构建一个「受信源 IP 列表」。实测它加载成了 <code>192.0.2.0/24</code>（某个示例用户的 cidr），而 Kamailio 转发的源 IP 是 <code>127.0.0.1</code>——不在列表里，于是 403。</p>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+<b>非显然点：</b>403 检查的是<b>源 IP</b>，不是 SIP 消息里的域。我一开始误以为是 Request-URI 域不匹配，改了脚本的域还是 403——查日志才发现是 ACL 按源 IP 拒绝。
+</blockquote>
+
+<h2>4. 第三关：480 —— context（拨号计划隔离）</h2>
+<p>注释掉 ACL 后，变成 480 Temporarily Unavailable。这次是<b>拨号计划 context</b>：</p>
+<pre><code>&lt;param name="context" value="public"/&gt;   ← 被改成了 public（默认应是 default）</code></pre>
+<p>FreeSWITCH 日志直接点破：</p>
+<div class="sip-msg figure">Processing alice &lt;alice&gt;-&gt;9196 in <b>context public</b></div>
+<p>而 9196（echo 测试）在 <code>default</code> context 里。public context 里没有 echo，所以匹配失败 → 480。改回 <code>default</code> 后，呼叫终于走到 echo。</p>
+
+<h2>5. 三关打通，铁证出现</h2>
+<pre><code>python3 teach/kamailio/send-invite.py 9196</code></pre>
+<div class="sip-msg figure">SIP/2.0 200 OK
+<span class="part" data-label="record_route 生效的铁证：真实 INVITE 的 200 带上了 Kamailio 自己">Record-Route: &lt;sip:127.0.0.1;lr;ftag=inv1&gt;</span>
+User-Agent: FreeSWITCH-mod_sofia/1.10.13</div>
+<p>200 来自 FreeSWITCH，且带上了 <code>Record-Route</code>——这比第五课用 OPTIONS 演示的更完整：<b>真实呼叫的 200 里，Kamailio 成功把自己写进了回程路线</b>。</p>
+
+<h2>6. 一张图记住三道防线</h2>
+<div class="figure">
+<pre>INVITE 进来，FreeSWITCH 依次过三关：
+
+  ① 鉴权     auth-calls=true        → 407  没带 Digest 凭据
+  ② ACL      apply-inbound-acl      → 403  源 IP 不在受信列表
+  ③ 拨号计划 context=public          → 480  目标号码不在该 context</pre>
+</div>
+<p>三者是<b>三个不同层面</b>的拒绝：认证（你是谁）、授权（你从哪里来）、路由（你去哪个拨号计划）。排障时先分清是哪一个，别混着猜。</p>
+
+<h2>练习：检验一下</h2>
+<div id="quiz6" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p>FreeSWITCH 官方文档的 <a href="https://developer.signalwire.com/freeswitch/FreeSWITCH-Explained/">Sofia SIP Stack</a>（auth-calls / apply-inbound-acl / context 参数）与 <a href="https://developer.signalwire.com/freeswitch/FreeSWITCH-Explained/Configuration/ACL_7140317/">ACL</a> 章节。Kamailio 侧鉴权见 auth 模块文档。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「Kamailio 的 auth 模块怎么配」「domains ACL 和 lan ACL 各适合什么」。下一课可以做<b>阶段总结</b>，或者攻「完整呼叫 ACK + BYE」——让一通电话从建立到挂断全程可见。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz6', [
+  {
+    prompt: '407 是哪一关拦下的？',
+    options: ['鉴权', 'ACL', 'context', 'NAT'],
+    answer: 0,
+    explain: '407 是 auth-calls=true 的鉴权挑战，要求 INVITE 带 Digest 凭据。'
+  },
+  {
+    prompt: '403 的 apply-inbound-acl 检查的是什么？',
+    options: ['源 IP', '目标域', '端口', '编解码'],
+    answer: 0,
+    explain: 'apply-inbound-acl 检查入站 SIP 的源 IP 是否在受信列表里（domains ACL 扫描 directory 用户的 cidr= 标签）。'
+  },
+  {
+    prompt: '480 是因为呼叫进了错误的什么？',
+    options: ['拨号计划 context', '传输协议', '端口', 'SDP 类型'],
+    answer: 0,
+    explain: 'internal profile 的 context=public，而 9196 echo 在 default context，public 里没匹配 → 480。'
+  },
+  {
+    prompt: '生产上鉴权应放在哪一层？',
+    options: ['Kamailio 前置层', 'FreeSWITCH 内层', '软电话端', '网关端'],
+    answer: 0,
+    explain: '鉴权上移：Kamailio 是对外入口，统一做 trunk/话机认证；FreeSWITCH 退居内网只信 Kamailio。'
+  }
+]);
+</script>

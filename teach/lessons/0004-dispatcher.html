@@ -1,0 +1,128 @@
+<title>第 4 课 · dispatcher 分流</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>dispatcher：负载均衡 + 健康检查 + 故障转移</h1>
+<p class="lede">上一课把请求写死转给一台 FreeSWITCH。这一课用 dispatcher 模块，从「一个目标」进化到「一个目标池」——自动选、自动探测、坏了自动换。这就是 HA 前置的心脏。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>你项目 <code>configs/kamailio/kamailio.cfg</code> 的核心就是 dispatcher。本课用文件模式（免装 PostgreSQL）把它的三大能力一次吃透，生产版只是把目标来源从文件换成数据库。
+</div>
+
+<h2>1. 从「写死 $du」到「目标池」</h2>
+<div class="figure">
+<pre>第 3 课：$du = "sip:192.168.1.4:5060";   # 一台，写死，挂了就全断
+第 4 课：ds_select_dst("1", "4");         # 从「组 1」里按算法挑一台</pre>
+</div>
+<p>dispatcher 维护一个<b>目标池</b>（setid 分组），你要做的只是告诉它「从哪组选、用什么算法」，它负责挑一台并把消息转发过去。目标在哪、有几台、谁活着，都从配置里解耦出来了。</p>
+
+<h2>2. 三大能力</h2>
+
+<h3>① 负载均衡 —— ds_select_dst</h3>
+<pre><code>ds_select_dst("1", "4")   # 组 1、算法 4 = round-robin（轮流）</code></pre>
+<p>常用算法：</p>
+<ul>
+  <li><b>round-robin（4）</b>：轮流选，负载最均匀。</li>
+  <li><b>Call-ID hash（0）</b>：同一个 Call-ID 永远选同一台——<b>会话亲和</b>，保证一通电话的后续请求（BYE/re-INVITE）回到原来的 FS。你项目生产版就用这个。</li>
+</ul>
+
+<h3>② 健康检查 —— ds_ping</h3>
+<pre><code>modparam("dispatcher", "ds_ping_method", "OPTIONS")
+modparam("dispatcher", "ds_ping_interval", 10)      # 每 10s 探测一次</code></pre>
+<p>dispatcher 周期性地向每个目标发 OPTIONS 探测，收不到 2xx 就把它<b>摘除</b>（Inactive），恢复了再<b>拉回</b>（Active）。用 <code>kamcmd dispatcher.list</code> 能实时看到每个目标是 AP（活）还是 IP（摘除）。</p>
+
+<h3>③ 故障转移 —— ds_next_dst</h3>
+<pre><code>failure_route[FS_FAILOVER] {
+    if (t_check_status("5[0-9][0-9]") || t_check_status("408")) {
+        if (ds_next_dst()) {        # 换下一台
+            t_on_failure("FS_FAILOVER");
+            t_relay();
+            exit;
+        }
+    }
+}</code></pre>
+<p>转发出去后目标回 5xx 或超时，就换下一台重试。<b>但有个坑：必须显式启用 failover</b>——</p>
+
+<h2>3. 一个踩出来的坑：flags=2</h2>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+如果不加 <code>modparam("dispatcher", "flags", 2)</code>，<code>ds_next_dst()</code> 会直接失败，日志里冒出一句 <code>ds_update_dst(): failover support disabled</code>，最终只能回 Kamailio 自己的 408。这是 dispatcher 的历史默认——failover 默认关闭，要用必须显式开。
+</blockquote>
+<p>这对应社区里一个高频提问 <em>「dispatcher failover feature disabled」</em>。记住：<b>用 ds_next_dst 就必须配 flags=2。</b></p>
+
+<h2>4. 预防 vs 兜底：两个机制的分工</h2>
+<p>健康检查和故障转移都对付「目标挂了」，但时机不同：</p>
+<ul>
+  <li><b>健康检查是「预防」</b>：目标挂了，ds_ping 在下一个周期就把它摘除，round-robin 从此不再选它。</li>
+  <li><b>故障转移是「兜底」</b>：目标在「被选中、但转发的那一瞬间」恰好刚挂（还没被摘除），转发失败后才换台。</li>
+</ul>
+<p>实测证据：健康检查开启时，死目标很快被标记 IP，请求根本不会选到它（3 次全命中活目标，0 超时）；关掉探测后，round-robin 才会轮流选到死目标，触发 2 秒超时 → ds_next_dst 换台成功。两者配合才稳。</p>
+
+<h2>5. 动手：本课实测结果</h2>
+<p>完整配置在 <a href="../kamailio/dispatch.cfg">teach/kamailio/dispatch.cfg</a>，目标列表在 <a href="../kamailio/dispatcher.list">dispatcher.list</a>（一个活 FS + 一个死地址）。启动后：</p>
+<pre><code>kamailio -f teach/kamailio/dispatch.cfg -Y /tmp/kamailio-run -DD -E
+# 另开终端看目标状态：
+kamcmd -s /tmp/kamailio-run/kamailio_ctl dispatcher.list</code></pre>
+<p>发 4 次 OPTIONS（round-robin + 死目标），实测：</p>
+<div class="figure">
+<pre>第1次: 1.95s → 200 OK（FreeSWITCH）  ← 选中死目标，超时 2s 后换台成功
+第2次: 0.00s → 200 OK（FreeSWITCH）  ← 直接命中活目标
+第3次: 1.99s → 200 OK（FreeSWITCH）  ← 又选中死目标，再次换台
+第4次: 0.00s → 200 OK（FreeSWITCH）</pre>
+<div class="caption">奇偶交替：奇数命中死目标（~2s 超时+换台），偶数命中活目标（0s）。</div>
+</div>
+
+<h2>6. 对照你的生产配置</h2>
+<p>项目 <code>configs/kamailio/kamailio.cfg</code> 与本课差异只有三处，都是为了生产：</p>
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;">项</th><th style="padding:.4rem .6rem;">本课（教学）</th><th style="padding:.4rem .6rem;">生产</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;">目标来源</td><td style="padding:.3rem .6rem;">文件（list_file）</td><td style="padding:.3rem .6rem;">PostgreSQL（db_url + dispatcher 表）</td></tr>
+<tr><td style="padding:.3rem .6rem;">算法</td><td style="padding:.3rem .6rem;">round-robin（4）</td><td style="padding:.3rem .6rem;">Call-ID hash（0，会话亲和）</td></tr>
+<tr><td style="padding:.3rem .6rem;">FreeSWITCH 位置</td><td style="padding:.3rem .6rem;">同机 192.168.1.4:5060</td><td style="padding:.3rem .6rem;">独立池 10.0.0.10/11:5060</td></tr>
+</tbody>
+</table>
+<p>其余（record_route、failure_route、t_check_status）结构一致。下一课我们把本课配置接上 <b>record_route + 真实 INVITE</b>，让一通真电话能完整走完 Kamailio → FreeSWITCH。</p>
+
+<h2>练习：检验一下</h2>
+<div id="quiz4" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p><a href="https://www.kamailio.org/docs/modules/stable/">dispatcher 模块文档</a>（ds_select_dst / ds_ping / ds_next_dst / flags 参数）。健康检查与 failover 的社区讨论见 sr-users 邮件列表。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「Call-ID hash 和 round-robin 各自适合什么场景」「flags 还有哪些位」。下一课：接上真实呼叫，让 Kamailio 把 INVITE 完整转发给 FreeSWITCH 并回铃、接通。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz4', [
+  {
+    prompt: 'dispatcher 的 flags=2 是启用什么？',
+    options: ['故障转移', '健康检查', '负载均衡', '会话亲和'],
+    answer: 0,
+    explain: 'flags=2 启用 failover 支持，ds_next_dst 才能工作。不配会报 "failover support disabled"。'
+  },
+  {
+    prompt: 'ds_ping 用什么方法探测目标健康？',
+    options: ['OPTIONS', 'INVITE', 'REGISTER', 'BYE'],
+    answer: 0,
+    explain: 'ds_ping 发 OPTIONS 探测（SIP 里 OPTIONS 就是干「能力/存活探测」的），收到 2xx 算健康。'
+  },
+  {
+    prompt: '健康检查和故障转移是什么关系？',
+    options: ['预防与兜底', '等价可互换', '互斥二选一', '前后无关联'],
+    answer: 0,
+    explain: '健康检查在转发前摘除坏目标（预防）；故障转移在转发失败后换台（兜底）。两者配合，缺一不可。'
+  },
+  {
+    prompt: 'Call-ID hash（算法 0）的作用是什么？',
+    options: ['会话亲和', '负载最均匀', '延迟最低', '内存最小'],
+    answer: 0,
+    explain: '同一 Call-ID 永远 hash 到同一台 FS，保证一通电话的后续请求（BYE/re-INVITE）回到原 FS。这是项目生产版的选择。'
+  }
+]);
+</script>

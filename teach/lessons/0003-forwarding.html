@@ -1,0 +1,118 @@
+<title>第 3 课 · 转发到 FreeSWITCH</title>
+<link rel="stylesheet" href="../assets/teaching.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<h1>转发：让 Kamailio 把请求转给 FreeSWITCH</h1>
+<p class="lede">上一课 Kamailio 自己回 200，这一课它变成真正的<b>代理</b>——把请求转给 FreeSWITCH，再把 FreeSWITCH 的响应转回来。</p>
+
+<div class="mission-anchor">
+  <strong>使命锚点：</strong>HA 前置的本质就是「分流」：Kamailio 不接电话，只把呼叫<b>转发</b>给后面的 FreeSWITCH。本课掌握转发的最小机制，下一课就上 dispatcher 做多台分流。
+</div>
+
+<h2>1. 端点 vs 代理：一个关键的转身</h2>
+<p>对比前两课，Kamailio 扮演了两个不同的角色：</p>
+
+<table style="width:100%;border-collapse:collapse;">
+<thead><tr style="text-align:left;border-bottom:1px solid #ddd;"><th style="padding:.4rem .6rem;"></th><th style="padding:.4rem .6rem;">第 2 课</th><th style="padding:.4rem .6rem;">第 3 课</th></tr></thead>
+<tbody>
+<tr><td style="padding:.3rem .6rem;"><b>角色</b></td><td style="padding:.3rem .6rem;">端点（自己应答）</td><td style="padding:.3rem .6rem;">代理（转发给别人）</td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>关键动作</b></td><td style="padding:.3rem .6rem;"><code>sl_send_reply</code></td><td style="padding:.3rem .6rem;"><code>t_relay</code></td></tr>
+<tr><td style="padding:.3rem .6rem;"><b>响应来自</b></td><td style="padding:.3rem .6rem;">Kamailio（Server: kamailio）</td><td style="padding:.3rem .6rem;">FreeSWITCH（User-Agent: FreeSWITCH）</td></tr>
+</tbody>
+</table>
+
+<p>判断一个 SIP 服务器是「端点」还是「代理」，最简单的方法：<b>看响应是谁生成的。</b>响应头里出现 FreeSWITCH 的 User-Agent，就说明 Kamailio 只做了转手。</p>
+
+<h2>2. 无状态 vs 有状态</h2>
+<div class="figure">
+<pre>无状态（sl_send_reply）  ：邮局代收点——每封信独立处理，不记得上一封
+有状态（t_relay）        ：总机接线员——记住每通电话，能重传、等待、失败换线</pre>
+</div>
+<p><code>t_relay</code> 来自 <b>tm（transaction manager）</b>模块，做<b>有状态</b>转发：Kamailio 会记住这次「请求-响应」事务，响应到达时自动沿原路返回，还会处理重传、超时、分支。真实呼叫转发必须用有状态——因为一通电话有 INVITE、180、200、ACK、BYE 一整串，代理必须记住上下文。</p>
+
+<h2>3. $ru 与 $du：逻辑目标和物理下一跳</h2>
+<p>转发前要分清两个地址：</p>
+<ul>
+  <li><code>$ru</code>（Request-URI）：消息里写的<b>「打给谁」</b>——逻辑目标，一般不改。</li>
+  <li><code>$du</code>（destination URI）：<b>「下一跳发给谁」</b>——物理上把包丢给哪个 IP:端口。</li>
+</ul>
+<p>本课的配置只改 <code>$du</code>，不改 <code>$ru</code>：Kamailio 收到「打给 1001」的请求，逻辑上还是打给 1001，但物理上把它丢给 FreeSWITCH 去处理。</p>
+
+<h2>4. 动手：三步闭环</h2>
+
+<h3>步骤 ① 看配置</h3>
+<p>完整文件在 <a href="../kamailio/forward.cfg">teach/kamailio/forward.cfg</a>，核心就两句：</p>
+<pre><code>request_route {
+    $du = "sip:192.168.1.4:5060";   # 下一跳 = FreeSWITCH
+    t_relay();                       # 有状态转发
+}</code></pre>
+<p>注意拓扑：Kamailio 用回环 <code>127.0.0.1:5060</code>，FreeSWITCH 用局域网 <code>192.168.1.4:5060</code>，IP 不同所以不冲突。</p>
+
+<h3>步骤 ② 启动 + 发 OPTIONS</h3>
+<pre><code>kamailio -f teach/kamailio/forward.cfg -Y /tmp/kamailio-run -DD -E
+# 另开终端：
+python3 teach/kamailio/send-options.py</code></pre>
+
+<h3>步骤 ③ 看响应里藏着谁</h3>
+<div class="sip-msg figure">SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:5090;branch=z9hG4bK-fwd
+From: &lt;sip:alice@127.0.0.1&gt;;tag=t1
+To: &lt;sip:1001@127.0.0.1&gt;;tag=Q32UD7Dc93aQm
+Call-ID: fwd-1@127.0.0.1
+CSeq: 1 OPTIONS
+<span class="part" data-label="Contact 是 192.168.1.4（FreeSWITCH 的地址），不是 Kamailio">Contact: &lt;sip:192.168.1.4&gt;</span>
+<span class="part" data-label="User-Agent = FreeSWITCH！证明这 200 是 FreeSWITCH 生成的">User-Agent: FreeSWITCH-mod_sofia/1.10.13</span>
+Accept: application/sdp
+Content-Length: 0</div>
+
+<p>对比上一课：上次是 <code>Server: kamailio</code>，这次是 <code>User-Agent: FreeSWITCH</code>。这就是「端点 → 代理」的转身，肉眼可见。</p>
+
+<h2>5. 一个非显然点：你只写了「转发请求」，那响应怎么回来的？</h2>
+<blockquote style="border-left:3px solid var(--accent);margin:.8rem 0;padding:.2rem 0 .2rem 1rem;color:var(--ink-soft);">
+配置里<b>只写了 <code>t_relay()</code> 转发请求，没有一个字提到「把响应转回去」</b>。但 200 还是自己回来了——因为 <code>t_relay</code> 是有状态的：它记下了「这条请求是从哪个 Via 来的」，FreeSWITCH 回 200 时，Kamailio 自动按记下的路径把响应送回客户端。响应转发是<b>免费的、自动的</b>，这正是有状态代理的价值。
+</blockquote>
+<p>这也是为什么第 2 课的「响应沿 Via 反向走」那么重要：代理转发响应靠的就是这个机制。</p>
+
+<h2>练习：检验一下</h2>
+<div id="quiz3" class="quiz"></div>
+
+<div class="primary-source">
+  <h3>本课主源</h3>
+  <p><a href="https://www.kamailio.org/wikidocs/cookbooks/5.8.x/core/">Core Cookbook</a> 的 <code>$du</code> 伪变量，以及 tm 模块文档的 <code>t_relay</code>。有状态/无状态的权威区分见 <a href="https://www.rfc-editor.org/rfc/rfc3261.txt">RFC 3261</a> 第 16 章「Proxy Behavior」。</p>
+</div>
+
+<div class="followup">
+  <h3>有问题？问你的老师</h3>
+  <p>比如「什么时候必须用无状态」「<code>forward()</code> 和 <code>t_relay()</code> 到底差多少」。下一课我们把写死的 <code>$du</code> 换成 <b>dispatcher 模块</b>——从「转发到一台」进化到「按算法分发到多台 FreeSWITCH + 故障转移」，那是 HA 前置的心脏。</p>
+</div>
+
+<script src="../assets/quiz.js"></script>
+<script>
+renderQuiz('quiz3', [
+  {
+    prompt: 't_relay 来自哪个模块？',
+    options: ['tm 模块', 'sl 模块', 'pv 模块', 'rr 模块'],
+    answer: 0,
+    explain: 't_relay 来自 tm（transaction manager，事务管理）模块，做有状态转发；sl 提供的是无状态应答 sl_send_reply。'
+  },
+  {
+    prompt: '$du 和 $ru 分别是什么？',
+    options: ['下一跳 / 请求URI', '请求URI / 下一跳', '本机地址 / 对端地址', '对端地址 / 本机地址'],
+    answer: 0,
+    explain: '$ru（Request-URI）是逻辑目标「打给谁」；$du（destination URI）是物理「下一跳发给谁」。本课只改 $du 指向 FreeSWITCH，$ru 不变。'
+  },
+  {
+    prompt: '有状态转发（t_relay）比无状态多了什么能力？',
+    options: ['记住事务', '解析域名', '写日志', '加密消息'],
+    answer: 0,
+    explain: '有状态代理记住每个事务，能自动回传响应、处理重传/超时/失败转移；无状态（sl）每次独立处理，不记上下文。'
+  },
+  {
+    prompt: '转发后，响应头里的 User-Agent 是谁的？',
+    options: ['FreeSWITCH 的', 'Kamailio 的', '软电话的', '网关的'],
+    answer: 0,
+    explain: '代理不生成响应，只转发。所以 200 的 User-Agent 是 FreeSWITCH-mod_sofia——这正是「端点 vs 代理」的判别法。'
+  }
+]);
+</script>
