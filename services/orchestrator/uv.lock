@@ -981,6 +981,7 @@ name = "intellicall-orchestrator"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "conformer" },
     { name = "cryptography" },
     { name = "diffusers" },
@@ -1025,6 +1026,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.10,<4" },
     { name = "conformer", specifier = "==0.3.2" },
     { name = "cryptography", specifier = ">=42.0" },
     { name = "diffusers", specifier = "==0.29.0" },
