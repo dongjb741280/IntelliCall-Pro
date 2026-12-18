@@ -44,12 +44,15 @@ def speech(kind):
     return build_asr() if kind == "asr" else build_tts()
 
 
-async def infer(kind, value):
+async def infer(kind, value, prompt=None):
     if kind == "chat":
         from .adapters import _text_of
         from .pii import redact
         chat = build_chat(debug=True)
-        return redact(_text_of((await chat.ainvoke(redact(value))).content))
+        messages = [("human", redact(value))]
+        if prompt:
+            messages.insert(0, ("system", prompt))
+        return redact(_text_of((await chat.ainvoke(messages)).content))
 
     def run():
         if kind == "tts":
@@ -96,11 +99,15 @@ def create_app(token, backend=infer):
             raise web.HTTPBadRequest()
         if audio:
             value = read_audio(value)
+        prompt = data.get("prompt")
+        if prompt is not None and (kind != "chat" or not isinstance(prompt, str)
+                                   or not prompt.strip() or len(prompt) > 2000):
+            raise web.HTTPBadRequest()
         if kind in busy:
             raise web.HTTPTooManyRequests()
         busy.add(kind)
         try:
-            result = await backend(kind, value)
+            result = await backend(kind, value, prompt) if prompt else await backend(kind, value)
             payload = {"audio": write_audio(result)} if kind == "tts" else {"text": result}
             return web.json_response(payload, headers={"Cache-Control": "no-store"})
         except Exception:
