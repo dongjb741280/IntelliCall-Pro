@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 
-from .adapters import ClaudeLLM
+from .adapters import VoiceLLM
 from .asr_funasr import pcm_to_float32
 from .config import load_dotenv
 from .fs_pool import FSPool, parse_nodes
@@ -46,7 +46,7 @@ class VoiceCallCenter:
         )
         self.asr = asr or build_asr()
         self.tts = tts or build_tts()
-        self.graph = build_graph(ClaudeLLM(rag=RAG()))
+        self.graph = build_graph(VoiceLLM(rag=RAG()))
         self.media = MediaServer(on_audio=self._on_audio)
         self.agent_extension = agent_extension or os.environ.get(
             "INTELLICALL_AGENT_EXTENSION", "1005"

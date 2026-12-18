@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-import os
 from typing import Protocol
 
-from langchain_anthropic import ChatAnthropic
+from .chat import build_chat
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
-from .rag import RAG
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .rag import RAG
 from .state import CallState
 
 SYSTEM_PROMPT = (
@@ -61,21 +63,9 @@ class LLM(Protocol):
     async def generate(self, state: CallState) -> tuple[str, str]: ...
 
 
-class ClaudeLLM:
-    """Claude via langchain-anthropic.
-
-    Reads ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL from the environment
-    (populated by the user's cc-switch config when running in their shell).
-    """
-
+class VoiceLLM:
     def __init__(self, model: str | None = None, rag: RAG | None = None):
-        model = model or os.environ.get("INTELLICALL_LLM_MODEL", "claude-opus-4-7-cc")
-        self._chat = ChatAnthropic(
-            model=model,
-            temperature=0.7,
-            max_tokens=256,
-            thinking={"type": "disabled"},
-        )
+        self._chat = build_chat(model)
         self._chat_tools = self._chat.bind_tools([transfer_to_agent, hangup, query_order])
         self._rag = rag
 
@@ -140,3 +130,6 @@ def _text_of(content) -> str:
         ]
         return "".join(parts).strip()
     return str(content)
+
+
+ClaudeLLM = VoiceLLM  # compatibility for existing imports

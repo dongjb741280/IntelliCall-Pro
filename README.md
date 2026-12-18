@@ -137,3 +137,15 @@ services/orchestrator/.venv/bin/python scripts/tts_server.py --port 8002
 - 架构规格 + 构建路线图 + 实施状态：[`docs/architecture-spec.md`](docs/architecture-spec.md)
 - 逐条实现依据：[`.scratch/intellicall/issues/`](.scratch/intellicall/issues/)（及各里程碑 `.scratch/m1-gaps/`、`.scratch/m2-rag/`、`.scratch/m3-compliance/`、`.scratch/m3-ha/`）
 - Agent 协作（issue tracker / triage / domain）：[`docs/agents/`](docs/agents/)
+
+### OpenAI 兼容代理
+
+在 services/orchestrator 目录运行 `uv sync --locked`。在该目录的本地 .env 设置以下变量，密钥通过服务端环境变量 INTELLICALL_GPT_KEY 注入。重启后，单轮调试和语音对话共用此配置。选择代理时请确认允许向其发送对话内容及检索到的知识。
+
+```dotenv
+INTELLICALL_LLM_PROVIDER=openai
+INTELLICALL_GPT_BASE=https://mg-new.evolai.cn/codex-proxy
+INTELLICALL_LLM_MODEL=gpt-5.6-sol
+```
+
+服务自动补齐 /v1，调用 Chat Completions。模型名称以代理支持列表为准。恢复 Claude 时将 provider 改为 anthropic 并移除 GPT 模型名。

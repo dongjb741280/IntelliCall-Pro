@@ -37,11 +37,27 @@ class DebugTest(IsolatedAsyncioTestCase):
         self.assertEqual((await self.post("chat", text="a"*501)).status, 400)
         self.assertEqual((await self.post("asr", audio="invalid")).status, 400)
 
+    async def capabilities(self):
+        response = await self.client.get("/v1/capabilities", headers={"Authorization": "Bearer test"})
+        self.assertEqual(response.status, 200)
+        return (await response.json())["models"]
+
+    async def test_capabilities(self):
+        from unittest.mock import patch
+        self.assertEqual((await self.client.get("/v1/capabilities")).status, 401)
+        with patch.dict("os.environ", {"INTELLICALL_TTS_URLS": "http://private", "INTELLICALL_LLM_MODEL": "demo"}):
+            models = await self.capabilities()
+            self.assertEqual(models["chat"]["name"], "demo")
+            self.assertEqual(models["tts"], {"name": "HTTP", "busy": False})
+            self.assertNotIn("private", str(models))
+
     async def test_busy(self):
         first = asyncio.create_task(self.post("chat", text="hold"))
         await asyncio.wait_for(self.pending.wait(), 2)
         try:
+            self.assertTrue((await self.capabilities())["chat"]["busy"])
             self.assertEqual((await self.post("chat", text="hello")).status, 429)
         finally:
             self.release.set()
         self.assertEqual(await (await first).json(), {"text": "hold"})
+        self.assertFalse((await self.capabilities())["chat"]["busy"])

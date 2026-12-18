@@ -11,6 +11,9 @@ from functools import lru_cache
 from aiohttp import web
 
 
+from .chat import build_chat, chat_model
+
+
 def read_audio(value):
     try:
         with wave.open(io.BytesIO(base64.b64decode(value, validate=True))) as wav:
@@ -43,10 +46,9 @@ def speech(kind):
 
 async def infer(kind, value):
     if kind == "chat":
-        from .adapters import ChatAnthropic, _text_of
+        from .adapters import _text_of
         from .pii import redact
-        chat = ChatAnthropic(model=os.getenv("INTELLICALL_LLM_MODEL", "claude-opus-4-7-cc"),
-                             max_tokens=256, timeout=50, max_retries=0)
+        chat = build_chat(debug=True)
         return redact(_text_of((await chat.ainvoke(redact(value))).content))
 
     def run():
@@ -63,10 +65,26 @@ def create_app(token, backend=infer):
         raise ValueError("Missing INTELLICALL_TOKEN")
     busy = set()
 
-    async def debug(request):
+    @web.middleware
+    async def authenticate(request, handler):
         if not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
                                       ("Bearer " + token).encode()):
             raise web.HTTPUnauthorized()
+        return await handler(request)
+
+    async def capabilities(request):
+        models = {"chat": chat_model(), "asr": "FunASR / paraformer-zh", "tts": "CosyVoice2-0.5B"}
+        for kind in ("asr", "tts"):
+            urls = os.getenv(f"INTELLICALL_{kind.upper()}_URLS", "")
+            if any(url.strip() for url in urls.split(",")):
+                models[kind] = "HTTP"
+        return web.json_response({
+            "version": 1,
+            "models": {kind: {"name": name, "busy": kind in busy}
+                       for kind, name in models.items()}
+        }, headers={"Cache-Control": "no-store"})
+
+    async def debug(request):
         kind = request.match_info["kind"]
         try:
             data = await request.json()
@@ -90,7 +108,8 @@ def create_app(token, backend=infer):
         finally:
             busy.discard(kind)
 
-    app = web.Application(client_max_size=920000)
+    app = web.Application(client_max_size=920000, middlewares=[authenticate])
+    app.router.add_get("/v1/capabilities", capabilities)
     app.router.add_post("/v1/{kind:asr|tts|chat}", debug)
     return app
 

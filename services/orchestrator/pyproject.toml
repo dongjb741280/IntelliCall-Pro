@@ -47,6 +47,7 @@ dependencies = [
     "sentence-transformers>=5.7.0",
     "psycopg[binary]>=3.3.4",
     "llama-index-vector-stores-postgres>=0.8.1",
+    "langchain-openai>=1,<2",
 ]
 
 [project.scripts]
