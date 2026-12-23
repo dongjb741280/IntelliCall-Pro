@@ -37,6 +37,11 @@ class DebugTest(IsolatedAsyncioTestCase):
         self.assertEqual((await self.post("chat", text="a"*501)).status, 400)
         self.assertEqual((await self.post("asr", audio="invalid")).status, 400)
 
+    async def test_readiness_is_public_and_reports_warmup(self):
+        response = await self.client.get("/readyz")
+        self.assertEqual(response.status, 503)
+        self.assertFalse((await response.json())["sessionsReady"])
+
     async def capabilities(self):
         response = await self.client.get("/v1/capabilities", headers={"Authorization": "Bearer test"})
         self.assertEqual(response.status, 200)

@@ -12,6 +12,7 @@ from aiohttp import web
 
 
 from .chat import build_chat, chat_model
+from .sessions import SessionManager, install_routes, post_event
 
 
 def read_audio(value):
@@ -63,13 +64,15 @@ async def infer(kind, value, prompt=None):
     return await asyncio.to_thread(run)
 
 
-def create_app(token, backend=infer):
+def create_app(token, backend=infer, session_manager=None):
     if not token.strip():
         raise ValueError("Missing INTELLICALL_TOKEN")
     busy = set()
 
     @web.middleware
     async def authenticate(request, handler):
+        if request.path == "/readyz" or request.path.startswith("/m/"):
+            return await handler(request)
         if not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
                                       ("Bearer " + token).encode()):
             raise web.HTTPUnauthorized()
@@ -83,9 +86,15 @@ def create_app(token, backend=infer):
                 models[kind] = "HTTP"
         return web.json_response({
             "version": 1,
+            "sessionsReady": session_manager.sessions_ready,
             "models": {kind: {"name": name, "busy": kind in busy}
                        for kind, name in models.items()}
         }, headers={"Cache-Control": "no-store"})
+
+    async def readiness(request):
+        status = 200 if session_manager.sessions_ready else 503
+        return web.json_response({"sessionsReady": session_manager.sessions_ready},
+                                 status=status, headers={"Cache-Control": "no-store"})
 
     async def debug(request):
         kind = request.match_info["kind"]
@@ -116,7 +125,15 @@ def create_app(token, backend=infer):
             busy.discard(kind)
 
     app = web.Application(client_max_size=920000, middlewares=[authenticate])
+    if session_manager is None:
+        media_base = os.getenv("INTELLICALL_MEDIA_BASE", "")
+        event_url = os.getenv("INTELLICALL_EVENT_URL", "")
+        event_token = os.getenv("INTELLICALL_EVENT_TOKEN", "")
+        on_event = (lambda event: post_event(event_url, event_token, event)) if event_url and event_token else None
+        session_manager = SessionManager(media_base, on_event=on_event)
+    install_routes(app, session_manager)
     app.router.add_get("/v1/capabilities", capabilities)
+    app.router.add_get("/readyz", readiness)
     app.router.add_post("/v1/{kind:asr|tts|chat}", debug)
     return app
 

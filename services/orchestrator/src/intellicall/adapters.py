@@ -64,9 +64,19 @@ class LLM(Protocol):
 
 
 class VoiceLLM:
-    def __init__(self, model: str | None = None, rag: RAG | None = None):
+    def __init__(self, model: str | None = None, rag: RAG | None = None,
+                 system_prompt: str | None = None, allowed_actions=None):
         self._chat = build_chat(model)
-        self._chat_tools = self._chat.bind_tools([transfer_to_agent, hangup, query_order])
+        self._system_prompt = system_prompt
+        self._allowed_actions = set(allowed_actions or ("transfer", "end"))
+        tools = []
+        if "transfer" in self._allowed_actions:
+            tools.append(transfer_to_agent)
+        if "end" in self._allowed_actions:
+            tools.append(hangup)
+        if rag is not None:
+            tools.append(query_order)
+        self._chat_tools = self._chat.bind_tools(tools) if tools else self._chat
         self._rag = rag
 
     async def generate(self, state: CallState) -> tuple[str, str]:
@@ -100,12 +110,20 @@ class VoiceLLM:
         return _text_of(resp.content), "answer"
 
     def _build_system(self, transcript: str) -> str:
+        system = self._system_prompt or SYSTEM_PROMPT
+        actions = []
+        if "transfer" in self._allowed_actions:
+            actions.append("明确要求人工时调用 transfer_to_agent。")
+        if "end" in self._allowed_actions:
+            actions.append("客户要求结束通话时调用 hangup。")
+        if actions:
+            system += "\n" + "".join(actions)
         if not self._rag:
-            return SYSTEM_PROMPT
+            return system
         hits = self._rag.retrieve(transcript, top_k=3)
         context = "\n".join(f"- {h['text']}（来源：{h['source']}）" for h in hits)
         return (
-            SYSTEM_PROMPT
+            system
             + "\n\n参考知识（可能包含无关内容，自行判断相关性：相关则据此简洁回答，"
             "无关则忽略并正常回应，无把握时建议客户说「转人工」）：\n"
             + context
