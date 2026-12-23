@@ -114,6 +114,22 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await client.post("/v1/sessions", json=payload(),
                                             headers=self.headers)).status, 503)
 
+    async def test_media_timeout_releases_capacity_and_notifies_platform(self):
+        events = asyncio.Queue()
+        self.manager.on_event = events.put
+        self.manager.capacity = 1
+        self.manager.media_timeout_seconds = 0.05
+        info = await (await self.create()).json()
+        self.assertEqual(info["expiresInSeconds"], 0.05)
+        event = await asyncio.wait_for(events.get(), timeout=2)
+        self.assertEqual(event["sessionId"], info["sessionId"])
+        self.assertEqual(event["type"], "session.closed")
+        self.assertEqual(event["data"], {"reason": "media_timeout"})
+        self.assertFalse(self.manager.sessions)
+        self.assertFalse(self.manager.tickets)
+        self.assertFalse(self.manager.locks)
+        self.assertEqual((await self.create()).status, 201)
+
     async def test_one_time_ticket(self):
         info = await (await self.create()).json()
         path = info["mediaUrl"].replace("ws://media", "")

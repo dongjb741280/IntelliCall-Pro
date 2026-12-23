@@ -49,6 +49,8 @@ class Session:
 
 
 class SessionManager:
+    media_timeout_seconds = 15
+
     def __init__(self, media_base: str, respond=None, on_event=None, synthesize=None,
                  capacity: int = 32):
         self.media_base = media_base.rstrip("/")
@@ -85,7 +87,7 @@ class SessionManager:
 
     def expire_later(self, session: Session):
         async def expire():
-            await asyncio.sleep(15)
+            await asyncio.sleep(self.media_timeout_seconds)
             current = self.sessions.get(session.id)
             if current is session and current.state == "WAIT_MEDIA":
                 await self.remove(session.id, "media_timeout")
@@ -190,10 +192,13 @@ class SessionManager:
         ticket = request.match_info["ticket"]
         sid = self.tickets.pop(ticket, None)
         session = self.sessions.get(sid or "")
-        if not session or session.state != "WAIT_MEDIA" or time.monotonic() - session.created > 15:
+        if not session or session.state != "WAIT_MEDIA" or time.monotonic() - session.created >= self.media_timeout_seconds:
             raise web.HTTPForbidden()
         ws = web.WebSocketResponse(protocols=("earshot",), heartbeat=10, max_msg_size=8192)
         await ws.prepare(request)
+        if self.sessions.get(sid) is not session:
+            await ws.close()
+            return ws
         session.ws = ws
         session.state = "ACTIVE"
         await self.emit(session, "media.ready", {})
@@ -307,7 +312,7 @@ def install_routes(app: web.Application, manager: SessionManager):
             await manager.remove(session.id)
             raise web.HTTPServiceUnavailable()
         return web.json_response({"sessionId": session.id, "state": session.state, "mediaUrl": f"{base}/m/{ticket}",
-                                  "expiresInSeconds": 15}, status=201,
+                                  "expiresInSeconds": manager.media_timeout_seconds}, status=201,
                                  headers={"Cache-Control": "no-store"})
 
     async def get(request):
