@@ -3,11 +3,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from llama_index.core import Settings, SimpleDirectoryReader, VectorStoreIndex
-from llama_index.core.node_parser import SentenceSplitter
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-from llama_index.vector_stores.postgres import PGVectorStore
-
 _HF_MODEL = "BAAI/bge-small-zh"
 # 本地下载路径（gitignored，首次用 ModelScope 下载）
 _LOCAL_MODEL = (
@@ -28,7 +23,12 @@ def _embed_model_path() -> str:
     return _HF_MODEL
 
 
-def _pg_store() -> PGVectorStore | None:
+def _pg_store():
+    # Keep the call/media service boot path independent of optional RAG dependencies.
+    # In particular, scipy's PROPACK extension currently fails to load on some macOS
+    # versions even when no PostgreSQL store is configured.
+    from llama_index.vector_stores.postgres import PGVectorStore
+
     password = os.environ.get("INTELLICALL_PG_PASSWORD", "")
     if not password:
         return None
@@ -55,12 +55,18 @@ class RAG:
         self._index = None
 
     def _load_nodes(self):
+        from llama_index.core import SimpleDirectoryReader
+        from llama_index.core.node_parser import SentenceSplitter
+
         docs = SimpleDirectoryReader(input_dir=str(self._corpus_dir)).load_data()
         splitter = SentenceSplitter(chunk_size=100, chunk_overlap=10)
         return splitter.get_nodes_from_documents(docs)
 
     def _ensure_index(self):
         if self._index is None:
+            from llama_index.core import Settings, VectorStoreIndex
+            from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+
             Settings.embed_model = HuggingFaceEmbedding(model_name=_embed_model_path())
             store = _pg_store()
             if store:

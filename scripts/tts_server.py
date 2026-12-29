@@ -9,6 +9,8 @@
 """
 import argparse
 import json
+import threading
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from intellicall.tts_cosyvoice import CosyVoice
@@ -23,6 +25,23 @@ def main() -> None:
     args = ap.parse_args()
 
     tts = CosyVoice(model_dir=args.model_dir)
+    cache = OrderedDict()
+    cache_lock = threading.Lock()
+    cache_limit = 128
+
+    def synthesize_cached(text, target_rate):
+        key = (text, target_rate)
+        with cache_lock:
+            if key in cache:
+                cache.move_to_end(key)
+                return cache[key]
+        pcm = tts.synthesize(text, target_rate)
+        with cache_lock:
+            cache[key] = pcm
+            cache.move_to_end(key)
+            while len(cache) > cache_limit:
+                cache.popitem(last=False)
+        return pcm
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -30,8 +49,10 @@ def main() -> None:
                 self.send_error(404)
                 return
             data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            text = json.loads(data.decode("utf-8")).get("text", "")
-            pcm = tts.synthesize(text)  # 默认 16k int16 PCM
+            request = json.loads(data.decode("utf-8"))
+            text = request.get("text", "")
+            target_rate = int(request.get("targetRate", 16000))
+            pcm = synthesize_cached(text, target_rate)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(pcm)))

@@ -1,0 +1,27 @@
+<component name="InspectionProjectProfileManager">
+  <profile version="1.0">
+    <option name="myName" value="Project Default" />
+    <inspection_tool class="DuplicatedCode" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="Eslint" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="PyStringFormatInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyStubPackagesAdvertiser" enabled="true" level="WARNING" enabled_by_default="true">
+      <option name="ignoredPackages">
+        <list>
+          <option value="pandas" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyUnresolvedReferencesInspection" enabled="true" level="WARNING" enabled_by_default="true">
+      <option name="ignoredIdentifiers">
+        <list>
+          <option value="jieba.posseg" />
+          <option value="transformers.models.auto.modeling_auto.AutoModelForCausalLM.generate" />
+          <option value="transformers.models.auto.tokenization_auto.AutoTokenizer.eos_token_id" />
+          <option value="transformers.models.auto.tokenization_auto.AutoTokenizer.apply_chat_template" />
+          <option value="cv2.SIFT_create" />
+          <option value="cv2.ORB_create" />
+        </list>
+      </option>
+    </inspection_tool>
+  </profile>
+</component>

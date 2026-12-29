@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/IntelliCall-Pro.iml" filepath="$PROJECT_DIR$/.idea/IntelliCall-Pro.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/intellicall-orchestrator.iml" filepath="$PROJECT_DIR$/.idea/intellicall-orchestrator.iml" />
+    </modules>
+  </component>
+</project>

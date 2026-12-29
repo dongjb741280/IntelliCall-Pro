@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 import uuid
@@ -132,10 +133,12 @@ class SessionManager:
         actions = data.get("allowedActions", ["transfer", "end"])
         if not isinstance(actions, list) or not set(actions) <= {"transfer", "end"}:
             raise web.HTTPBadRequest()
-        try:
-            uuid.UUID(data["deviceId"])
-        except (ValueError, AttributeError):
-            raise web.HTTPBadRequest() from None
+        # Voxai may supply a 16-digit origination_uuid, including leading zeros.
+        if not re.fullmatch(r"[0-9]{16}", data["deviceId"]):
+            try:
+                uuid.UUID(data["deviceId"])
+            except ValueError:
+                raise web.HTTPBadRequest() from None
         if any(s.attempt_id == data["attemptId"] for s in self.sessions.values()):
             raise web.HTTPConflict(text="attempt already exists")
         if len(self.sessions) >= self.capacity:
@@ -203,11 +206,16 @@ class SessionManager:
         session.state = "ACTIVE"
         await self.emit(session, "media.ready", {})
         try:
+            started = time.monotonic()
             async with self.inference:
-                greeting = await asyncio.to_thread(self.synthesize, session.greeting)
+                greeting = await self.await_with_media_keepalive(
+                    ws, asyncio.to_thread(self.synthesize, session.greeting))
+            logger.info("AI greeting synthesized session=%s ms=%d bytes=%d", sid,
+                        int((time.monotonic() - started) * 1000), len(greeting))
             await self.send_audio(ws, greeting)
             await self.emit(session, "greeting.played", {})
             audio = bytearray()
+            speech_seen = False
             last_speech = time.monotonic()
             while not ws.closed:
                 try:
@@ -222,6 +230,7 @@ class SessionManager:
                     audio.extend(chunk)
                     if _rms(chunk) > 500:
                         last_speech = time.monotonic()
+                        speech_seen = True
                     if len(audio) >= _MAX_UTTERANCE:
                         last_speech = 0
                 elif msg and msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.CLOSED, web.WSMsgType.ERROR):
@@ -231,9 +240,14 @@ class SessionManager:
                     utterance = bytes(audio)
                     audio.clear()
                     last_speech = now
+                    voiced = speech_seen
+                    speech_seen = False
+                    if not voiced or len(utterance) < _FRAME_BYTES:
+                        continue
                     async with self.inference:
                         async with self.locks[session.id]:
-                            result = await self.respond(session, utterance)
+                            result = await self.await_with_media_keepalive(
+                                ws, self.respond(session, utterance))
                     transcript, reply, output = result
                     if transcript:
                         session.history.append({"role": "user", "content": transcript})
@@ -254,8 +268,9 @@ class SessionManager:
                         if reply:
                             session.history.append({"role": "assistant", "content": reply})
             return ws
-        except Exception:
+        except Exception as error:
             session.state = "FAILED"
+            logger.error("AI media failed session:%s errorType:%s", sid, type(error).__name__)
             await self.emit(session, "session.failed", {"reason": "media_or_model_error"})
             return ws
         finally:
@@ -264,6 +279,22 @@ class SessionManager:
                 await self.emit(session, "media.disconnected", {"reason": "transport_closed"})
             session.ws = None
             self.tickets.pop(ticket, None)
+
+    async def await_with_media_keepalive(self, ws, operation):
+        """Keep mod_earshot's inbound-media liveness check alive during slow inference."""
+        task = asyncio.ensure_future(operation)
+        try:
+            while not task.done():
+                done, _ = await asyncio.wait({task}, timeout=5)
+                if not done:
+                    if ws.closed:
+                        raise ConnectionError("media websocket closed during inference")
+                    # 100 ms of signed 16-bit silence at 16 kHz.
+                    await ws.send_bytes(bytes(_FRAME_BYTES))
+            return await task
+        finally:
+            if not task.done():
+                task.cancel()
 
     async def send_audio(self, ws, pcm):
         for offset in range(0, len(pcm), _FRAME_BYTES):

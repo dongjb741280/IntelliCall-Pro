@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module external.system.id="pyproject.toml" type="PYTHON_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <content url="file://$MODULE_DIR$/services/orchestrator">
+      <sourceFolder url="file://$MODULE_DIR$/services/orchestrator/src" />
+      <excludeFolder url="file://$MODULE_DIR$/services/orchestrator/.venv" />
+    </content>
+    <orderEntry type="jdk" jdkName="~/IdeaProjects/freeswitch/IntelliCall-Pro/services/orchestrator/.venv" jdkType="Python SDK" />
+    <orderEntry type="sourceFolder" forTests="false" />
+  </component>
+</module>

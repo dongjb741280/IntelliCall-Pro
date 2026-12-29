@@ -72,5 +72,5 @@ class TtsHttpClient:
         self._replicas = _Replicas(urls)
 
     def synthesize(self, text: str, target_sr: int = 16000) -> bytes:
-        data = json.dumps({"text": text}).encode("utf-8")
+        data = json.dumps({"text": text, "targetRate": target_sr}).encode("utf-8")
         return self._replicas.call("/synthesize", data, "application/json")

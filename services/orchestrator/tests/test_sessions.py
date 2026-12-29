@@ -40,6 +40,16 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         return await self.client.post("/v1/sessions", json=data or payload(),
                                       headers=self.headers)
 
+    async def test_voxai_device_id(self):
+        for invalid in ("1002", "1" * 15, "1" * 17, "１" * 16, "1" * 16 + "\n"):
+            response = await self.create(dict(payload(), deviceId=invalid))
+            self.assertEqual(response.status, 400)
+        device = "0952256288025174"
+        response = await self.create(dict(payload(), deviceId=device))
+        self.assertEqual(response.status, 201)
+        sid = (await response.json())["sessionId"]
+        self.assertEqual(self.manager.sessions[sid].device_id, device)
+
     async def test_session_media_turn_and_cleanup(self):
         response = await self.create()
         self.assertEqual(response.status, 201)
@@ -50,7 +60,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await ws.receive()).type, WSMsgType.BINARY)
         pcm = bytearray(3200)
         for i in range(0, len(pcm), 2):
-            pcm[i] = 0xFF
+            pcm[i] = 0x7F
+            pcm[i + 1] = 0x7F
         await ws.send_bytes(pcm)
         turn_audio = await ws.receive(timeout=3)
         self.assertEqual(turn_audio.type, WSMsgType.BINARY)
@@ -61,6 +72,25 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         end = await self.client.delete("/v1/sessions/" + info["sessionId"], headers=self.headers)
         self.assertEqual(end.status, 204)
         self.assertEqual((await ws.receive()).type, WSMsgType.CLOSE)
+
+    async def test_short_silence_does_not_invoke_asr(self):
+        calls = []
+
+        async def respond(session, pcm):
+            calls.append(pcm)
+            return "", "", "answer"
+
+        self.manager.respond = respond
+        info = await (await self.create()).json()
+        path = info["mediaUrl"].replace("ws://media", "")
+        ws = await self.client.ws_connect(path, protocols=("earshot",))
+        await ws.receive()
+        await ws.send_bytes(bytes(640))
+        await asyncio.sleep(1)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.manager.sessions[info["sessionId"]].state, "ACTIVE")
+        await self.client.delete("/v1/sessions/" + info["sessionId"], headers=self.headers)
+        await ws.close()
 
     async def test_duplicate_attempt_and_validation(self):
         self.assertEqual((await self.create()).status, 201)
@@ -159,7 +189,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                                      protocols=("earshot",))
         await ws.receive()
         pcm = bytearray(3200)
-        pcm[::2] = b"\xff" * 1600
+        pcm[:] = b"\x7f\x7f" * 1600
         await ws.send_bytes(pcm)
         closed = await ws.receive(timeout=3)
         self.assertEqual(closed.type, WSMsgType.CLOSE)
@@ -196,7 +226,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                                      protocols=("earshot",))
         await ws.receive()
         pcm = bytearray(3200)
-        pcm[::2] = b"\xff" * 1600
+        pcm[:] = b"\x7f\x7f" * 1600
         await ws.send_bytes(pcm)
         self.assertEqual((await ws.receive(timeout=3)).type, WSMsgType.CLOSE)
         await asyncio.sleep(1.1)
