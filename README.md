@@ -38,6 +38,32 @@ IntelliCall-Pro/
 ```
 
 ## 快速开始
+### FreeSWITCH 拨号计划
+
+本机 FreeSWITCH 的拨号计划目录：
+
+```text
+/Users/dongjb/soft/freeswitch/etc/freeswitch/dialplan
+```
+
+在 `default` context 中添加以下分机配置，使拨打 **5000** 的呼叫接通并保持媒体通道，供 AI 语音服务处理：
+
+```xml
+<extension name="ai_voice">
+  <condition field="destination_number" expression="^5000$">
+    <action application="answer"/>
+    <action application="playback" data="silence_stream://-1"/>
+  </condition>
+</extension>
+```
+
+保存配置后，在 `fs_cli` 中执行：
+
+```text
+reloadxml
+```
+
+启动 `uv run intellicall` 后，使用软电话拨打 **5000**。
 
 ```bash
 cd services/orchestrator
