@@ -45,11 +45,11 @@ def speech(kind):
     return build_asr() if kind == "asr" else build_tts()
 
 
-async def infer(kind, value, prompt=None):
+async def infer(kind, value, prompt=None, model_config=None):
     if kind == "chat":
         from .adapters import _text_of
         from .pii import redact
-        chat = build_chat(debug=True)
+        chat = build_chat(debug=True, config=model_config)
         messages = [("human", redact(value))]
         if prompt:
             messages.insert(0, ("system", prompt))
@@ -109,6 +109,9 @@ def create_app(token, backend=infer, session_manager=None):
         if audio:
             value = read_audio(value)
         prompt = data.get("prompt")
+        if model_config := data.get("modelConfig") if isinstance(data, dict) else None:
+            if kind != "chat" or not isinstance(model_config, dict):
+                raise web.HTTPBadRequest()
         if prompt is not None and (kind != "chat" or not isinstance(prompt, str)
                                    or not prompt.strip() or len(prompt) > 2000):
             raise web.HTTPBadRequest()
@@ -116,7 +119,11 @@ def create_app(token, backend=infer, session_manager=None):
             raise web.HTTPTooManyRequests()
         busy.add(kind)
         try:
-            result = await backend(kind, value, prompt) if prompt else await backend(kind, value)
+            if backend is infer:
+                config = data.get("modelConfig") if isinstance(data, dict) else None
+                result = await infer(kind, value, prompt, config)
+            else:
+                result = await backend(kind, value, prompt) if prompt else await backend(kind, value)
             payload = {"audio": write_audio(result)} if kind == "tts" else {"text": result}
             return web.json_response(payload, headers={"Cache-Control": "no-store"})
         except Exception:
